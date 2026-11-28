@@ -1,4 +1,7 @@
 #include "text_object.h"
+#ifdef F2_VIEW3D
+#include "view3d.h"
+#endif
 
 #include <algorithm>
 #include <string.h>
@@ -167,6 +170,10 @@ int textObjectAdd(Object* object, char* string, int font, ColorWithFlags color, 
     if (!gTextObjectsInitialized) {
         return -1;
     }
+
+#ifdef F2_VIEW3D
+    view3dFloatText(object, string);
+#endif
 
     // SFALL: Fix incorrect value of the limit number of floating messages.
     if (gTextObjectsCount >= TEXT_OBJECTS_MAX_COUNT) {

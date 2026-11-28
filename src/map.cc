@@ -50,6 +50,9 @@
 #include "window_manager_private.h"
 #include "world_view.h"
 #include "worldmap.h"
+#ifdef F2_VIEW3D
+#include "view3d.h"
+#endif
 
 namespace fallout {
 
@@ -376,6 +379,9 @@ void isoEnable()
         tickersAdd(_dude_fidget);
         _scr_enable_critters();
         gIsoEnabled = true;
+#ifdef F2_VIEW3D
+        view3dIsoChanged(true);
+#endif
     }
 }
 
@@ -393,6 +399,9 @@ bool isoDisable()
     textObjectsDisable();
 
     gIsoEnabled = false;
+#ifdef F2_VIEW3D
+    view3dIsoChanged(false);
+#endif
 
     return true;
 }

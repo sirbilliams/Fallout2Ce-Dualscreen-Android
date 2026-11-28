@@ -15,6 +15,9 @@ void view3dTick();
 // Called for every SDL event from the input pump. Returns true when the event
 // was consumed (F11 toggle, or any event that belongs to the 3D window).
 bool view3dHandleEvent(SDL_Event* event);
+void view3dIsoChanged(bool enabled);
+struct Object;
+void view3dFloatText(Object* owner, const char* str);
 
 } // namespace fallout
 

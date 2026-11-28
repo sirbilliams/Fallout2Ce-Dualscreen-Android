@@ -11,6 +11,7 @@
 #ifdef F2_VIEW3D
 
 #include "view3d.h"
+#include "svga.h"
 
 #include <math.h>
 #include <stdint.h>
@@ -492,6 +493,8 @@ static Object* gPickObj = nullptr; // set around pushBillboard calls
 static Object* gHoverObj = nullptr;
 static int gHoverTile = -1;
 static char gHoverName[160];
+static std::string gFloatText; // latest floating line (NPC barks), shown at the bottom
+static Uint32 gFloatUntil = 0;
 static bool gControl = false;   // control mode (Tab)
 static bool gCaptured = false;  // mouse captured (relative mode)
 static bool gUseReq = false, gLookReq = false, gClickReq = false;
@@ -1234,7 +1237,7 @@ static void autoPlayStep()
     case 9:
         log("aimed at npc");
         saveShot("fp_hover");
-        if (npc != nullptr && gHoverObj == npc) {
+        if (gHoverObj != nullptr && (gHoverObj == npc || FrmId(gHoverObj).objectType() == OBJ_TYPE_CRITTER)) {
             gUseReq = true;
             fprintf(stderr, "PLAY: E on '%s' (talk)\n", gHoverName);
         } else {
@@ -1687,7 +1690,27 @@ static void controlTick()
     // WASD: step to the neighbouring hex closest to the wanted direction.
     float fw = (gKeys[SDL_SCANCODE_W] ? 1.0f : 0.0f) - (gKeys[SDL_SCANCODE_S] ? 1.0f : 0.0f);
     float rt = (gKeys[SDL_SCANCODE_D] ? 1.0f : 0.0f) - (gKeys[SDL_SCANCODE_A] ? 1.0f : 0.0f);
-    if ((fw != 0 || rt != 0) && gDude != nullptr && gDude->tile != -1 && !animationIsBusy(gDude)) {
+    // Held keys walk toward a hex a few steps ahead so the walk animation runs
+    // without stopping at every hex; a new target is only issued when the
+    // direction changes or the player gets close. Releasing stops at once.
+    static int walkDir = -1;
+    static int walkTarget = -1;
+    static bool walkRun = false;
+    static int heldFrames = 0, idleFrames = 0, issues = 0;
+    if (gDude == nullptr || gDude->tile == -1) return;
+    if (fw == 0 && rt == 0) {
+        if (heldFrames > 0 && getenv("F2_VIEW3D_WALKLOG")) {
+            fprintf(stderr, "VIEW3D walk: held %d frames, idle %d, moves issued %d\n", heldFrames, idleFrames, issues);
+        }
+        heldFrames = idleFrames = issues = 0;
+        if (walkDir != -1) {
+            if (animationIsBusy(gDude)) reg_anim_clear(gDude);
+            walkDir = -1;
+            walkTarget = -1;
+        }
+        return;
+    }
+    {
         float vx = fw * cosf(gCam.yaw) + rt * -sinf(gCam.yaw);
         float vz = fw * sinf(gCam.yaw) + rt * cosf(gCam.yaw);
         float vl = sqrtf(vx * vx + vz * vz);
@@ -1695,7 +1718,7 @@ static void controlTick()
         vz /= vl;
         float cx0, cz0;
         hexGround(gDude->tile, 0, 0, &cx0, &cz0);
-        int bestTile = -1;
+        int bestDir = -1;
         float bestDot = 0.5f;
         for (int r = 0; r < 6; r++) {
             int t = tileGetTileInDirection(gDude->tile, static_cast<Rotation>(r), 1);
@@ -1707,10 +1730,28 @@ static void controlTick()
             float dot = ((x - cx0) * vx + (z - cz0) * vz) / l;
             if (dot > bestDot) {
                 bestDot = dot;
-                bestTile = t;
+                bestDir = r;
             }
         }
-        if (bestTile != -1 && playerMoveTo(bestTile, shift) == 0) gMoveCount++;
+        if (bestDir == -1) return;
+        bool busy = animationIsBusy(gDude);
+        heldFrames++;
+        if (!busy) idleFrames++;
+        bool near = walkTarget == -1 || tileDistanceBetween(gDude->tile, walkTarget) <= 1;
+        if (bestDir == walkDir && shift == walkRun && busy && !near) return;
+        if (bestDir == walkDir && shift == walkRun && busy && near && walkTarget == gDude->tile) return;
+        for (int n = 4; n >= 1; n--) {
+            int t = tileGetTileInDirection(gDude->tile, static_cast<Rotation>(bestDir), n);
+            if (t == -1 || t == walkTarget && busy && bestDir == walkDir) continue;
+            if (playerMoveTo(t, shift) == 0) {
+                gMoveCount++;
+                issues++;
+                walkDir = bestDir;
+                walkTarget = t;
+                walkRun = shift;
+                break;
+            }
+        }
     }
 }
 
@@ -1786,6 +1827,7 @@ static void drawOverlay()
     auto text = [&](const char* s, float tx, float ty, float scale) {
         const TextTex* t = textTexture(s);
         if (t == nullptr || t->id == 0) return;
+        if (t->w * scale > gW - 16) scale = (gW - 16) / static_cast<float>(t->w);
         float w = t->w * scale, h = t->h * scale;
         rect(t->id, tx - w / 2, ty, tx + w / 2, ty + h);
     };
@@ -1794,6 +1836,8 @@ static void drawOverlay()
     if (gCombatBanner) text("COMBAT: use the 2D view", cx, 40, 3.0f);
     else if (gMenuPause) text("PAUSED: 2D menu open", cx, 40, 3.0f);
     else if (gHoverName[0] != '\0') text(gHoverName, cx, cy + 24, 2.5f);
+    if (!gFloatText.empty() && SDL_TICKS_PASSED(SDL_GetTicks(), gFloatUntil)) gFloatText.clear();
+    if (!gFloatText.empty() && !gCombatBanner) text(gFloatText.c_str(), cx, gH - 60.0f, 2.0f);
     v3_glDisable(GL_BLEND);
     v3_glEnable(GL_DEPTH_TEST);
     v3_glEnable(GL_CULL_FACE);
@@ -2012,6 +2056,45 @@ bool view3dHandleEvent(SDL_Event* e)
     default:
         return false;
     }
+}
+
+// The engine's 2D screens (dialogue, inventory, loot, barter, Pip-Boy) run
+// their own loops in the game window, which the 3D window covers. Hide the 3D
+// window while they are open and bring it back after.
+void view3dIsoChanged(bool enabled)
+{
+    static bool hiddenByMenu = false;
+    if (getenv("F2_VIEW3D_WALKLOG")) fprintf(stderr, "VIEW3D: iso %s\n", enabled ? "enabled" : "disabled");
+    if (gWin == nullptr) return;
+    if (!enabled) {
+        if (hiddenByMenu) return;
+        setCapture(false);
+        memset(gKeys, 0, sizeof(gKeys));
+        SDL_HideWindow(gWin);
+        SDL_RaiseWindow(gSdlWindow);
+        hiddenByMenu = true;
+        fprintf(stderr, "VIEW3D: hidden for a 2D screen\n");
+    } else if (hiddenByMenu) {
+        SDL_ShowWindow(gWin);
+        SDL_RaiseWindow(gWin);
+        hiddenByMenu = false;
+        fprintf(stderr, "VIEW3D: shown again\n");
+    }
+}
+
+// Floating lines (NPC barks, "You cannot get there") are drawn only in the 2D
+// view; repeat the newest one at the bottom of the 3D window.
+void view3dFloatText(Object* owner, const char* str)
+{
+    if (str == nullptr || str[0] == '\0') return;
+    std::string line;
+    if (owner != nullptr && owner != gDude) {
+        const char* name = objectGetName(owner);
+        if (name != nullptr && name[0] != '\0') line = std::string(name) + ": ";
+    }
+    line += str;
+    gFloatText = line;
+    gFloatUntil = SDL_GetTicks() + 3500 + 40 * static_cast<Uint32>(strlen(str));
 }
 
 } // namespace fallout
