@@ -61,3 +61,30 @@ See SPIKE-REPORT.md.
 
 ## Sky, fog, interior (follow-up)
 Procedural sky from `gameTimeGetHour()` + `lightGetAmbientIntensity()`; key H cycles the debug hour. No sky when the map is roofed over (roof coverage > 0.5) or mostly void floor (< 0.6): black with dark fog. Walls are oriented slabs (axis from wall neighbours); art under 4x4 px (invisible blockers) is skipped; Invalid floor tiles are holes; stippled sprites get dither-hole fill and haze overlays are drawn translucent. See SPIKE-REPORT.md.
+
+## Playable first person (control mode, v1)
+
+The simulation stays authoritative: the 3D window only issues the same engine
+requests as the 2D mouse (`playerMoveTo`, `playerPrimaryAction`, `playerLook`);
+it never teleports or edits object state.
+
+| Key / input | Action in control mode |
+| --- | --- |
+| Tab | toggle control mode (mouse captured, mouse-look, crosshair) |
+| W A S D | step to the neighbouring hex closest to that direction relative to camera yaw (hold = keep stepping, gated on the walk animation finishing); Shift = run |
+| mouse | look (yaw/pitch independent of the critter's facing) |
+| E / left click | default action on the hovered object (talk, pick up, open/use, loot); a click on bare floor = move there |
+| Q / right click | examine the hovered object |
+| Esc | releases the capture first, then closes |
+
+Picking casts a ray from the screen centre against wall slabs, billboard quads
+(alpha-tested with the art's own pixels, so empty pixels do not hit) and the floor
+plane; the nearest hit's name (`objectGetName`) shows under the crosshair.
+Combat (`isInCombat()`) releases the mouse and shows "COMBAT: use the 2D view";
+control mode resumes afterwards. While any 2D menu (dialogue, inventory, loot,
+barter, Pip-Boy: `isoIsDisabled()`) is open, capture is released and 3D input
+paused. The camera follows the player's smoothed position at eye height.
+
+Env for tests: `F2_VIEW3D_SIZE=WxH`, `F2_VIEW3D_POS=x,y` (3D window geometry),
+`F2_VIEW3D_PLAY=1` (with `F2_VIEW3D_AUTO`: scripted walk / pick up / talk, see
+`run-play.sh`; start the game on a map with `--dev-map=ARVILLAG.MAP`).

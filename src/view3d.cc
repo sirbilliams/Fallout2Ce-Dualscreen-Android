@@ -23,14 +23,20 @@
 #include <unordered_set>
 #include <vector>
 
+#include "animation.h"
 #include "art.h"
+#include "combat.h"
 #include "color.h"
+#include "critter.h"
 #include "debug.h"
+#include "item.h"
 #include "lodepng.h"
 #include "light.h"
 #include "map.h"
 #include "object.h"
+#include "player_commands.h"
 #include "scripts.h"
+#include "text_font.h"
 #include "tile.h"
 
 namespace fallout {
@@ -163,6 +169,7 @@ struct Tex {
     int xOff = 0;
     int yOff = 0;
     bool translucent = false;
+    std::vector<unsigned char> alpha; // w*h alpha, for picking
     GLuint avgId = 0; // 1x1 texture with the sprite's average colour (wall caps)
 };
 
@@ -300,6 +307,8 @@ static const Tex* textureFor(uint64_t key, const FrmId& frmId, int frame, Rotati
                     tex.translucent = true;
                 }
             }
+            tex.alpha.resize(static_cast<size_t>(w) * h);
+            for (int i = 0; i < w * h; i++) tex.alpha[i] = rgba[i * 4 + 3];
             tex.id = uploadRgba(rgba.data(), w, h);
             if (tex.translucent) gTranslucent.insert(tex.id);
             {
@@ -467,6 +476,37 @@ static void computeRotationAngles()
     gOrigCamAngle = atan2f(dz - oz, dx - ox);
 }
 
+// ---------------------------------------------------------------------------
+// Picking records (filled while the scene is built) and control-mode state.
+// ---------------------------------------------------------------------------
+
+struct Pick {
+    Object* obj = nullptr;
+    bool slab = false;
+    float p[4][3]; // billboard corners: top-left, top-right, bottom-right, bottom-left
+    const Tex* tex = nullptr;
+    float cx = 0, cz = 0, a = 0, hl = 0, ht = 0, height = 0; // slab
+};
+static std::vector<Pick> gPicks;
+static Object* gPickObj = nullptr; // set around pushBillboard calls
+static Object* gHoverObj = nullptr;
+static int gHoverTile = -1;
+static char gHoverName[160];
+static bool gControl = false;   // control mode (Tab)
+static bool gCaptured = false;  // mouse captured (relative mode)
+static bool gUseReq = false, gLookReq = false, gClickReq = false;
+static bool gCombatBanner = false;
+static bool gMenuPause = false;
+static int gMoveCount = 0;       // steps issued (autotest log)
+static bool gPlay = false;       // scripted play test (F2_VIEW3D_PLAY)
+
+// Engine-font text as a texture (cached by string).
+struct TextTex {
+    GLuint id = 0;
+    int w = 0, h = 0;
+};
+static std::unordered_map<std::string, TextTex> gTextTex;
+
 static float gBias = 0; // per-object push toward the camera (see buildScene)
 
 static void pushBillboard(Batches& batches, const Tex& t, float gx, float gz, float lift, float xShiftPx)
@@ -492,6 +532,13 @@ static void pushBillboard(Batches& batches, const Tex& t, float gx, float gz, fl
         { cx - rx * hw, lift, cz - rz * hw },
     };
     pushQuad(batches[t.id], p, 1.0f);
+    if (gPickObj != nullptr && !t.translucent) {
+        Pick pk;
+        pk.obj = gPickObj;
+        memcpy(pk.p, p, sizeof(p));
+        pk.tex = &t;
+        gPicks.push_back(pk);
+    }
 }
 
 #define TRACE(s) do { if (gAuto) { fprintf(stderr, "VIEW3D: trace %s\n", s); fflush(stderr);} } while (0)
@@ -500,6 +547,7 @@ static void buildScene(Batches& batches)
 {
     if (gHide < 0) { const char* h = getenv("F2_VIEW3D_HIDE"); gHide = h ? atoi(h) : 0; }
     TRACE("build start");
+    gPicks.clear();
     int elevation = gDude != nullptr ? gDude->elevation : 0;
 
     // Reference point for the ground mapping, from the engine's own helper.
@@ -600,6 +648,13 @@ static void buildScene(Batches& batches)
                     ht = 0.2f;
                 }
                 pushSlab(batches, *t, gx, gz, angle, hl, ht, kWallHeight);
+                {
+                    Pick pk;
+                    pk.obj = obj;
+                    pk.slab = true;
+                    pk.cx = gx; pk.cz = gz; pk.a = angle; pk.hl = hl; pk.ht = ht; pk.height = kWallHeight;
+                    gPicks.push_back(pk);
+                }
                 gSceneObjs[0]++;
             }
             continue;
@@ -615,6 +670,21 @@ static void buildScene(Batches& batches)
                 float ax = sx + 16 + obj->x + t->xOff - t->w / 2;
                 float ay = sy + 8 + obj->y + t->yOff - (t->h - 1);
                 pushScreenRectOnGround(batches[t->id], ax, ay, t->w, t->h, 0.02f);
+            }
+            if (type == OBJ_TYPE_ITEM) {
+                // Ground items are drawn flat but must stay pickable: a small
+                // camera-facing pick-only quad (no alpha test) above the hex.
+                float nx = gCam.x - gx, nz = gCam.z - gz, l = sqrtf(nx * nx + nz * nz);
+                if (l > 1e-4f) {
+                    float rx = nz / l, rz = -nx / l, hw = 0.4f, lift = 0.0f, hh = 0.5f;
+                    Pick pk;
+                    pk.obj = obj;
+                    pk.slab = false;
+                    pk.tex = nullptr;
+                    float q[4][3] = { { gx - rx * hw, lift + hh, gz - rz * hw }, { gx + rx * hw, lift + hh, gz + rz * hw }, { gx + rx * hw, lift, gz + rz * hw }, { gx - rx * hw, lift, gz - rz * hw } };
+                    memcpy(pk.p, q, sizeof(q));
+                    gPicks.push_back(pk);
+                }
             }
             continue;
         }
@@ -641,7 +711,9 @@ static void buildScene(Batches& batches)
                 t = textureFor(frmKey(frm, obj->frame, obj->rotation), frm, obj->frame, obj->rotation);
             }
             if (t != nullptr) {
+                gPickObj = obj;
                 pushBillboard(batches, *t, gx, gz, -t->yOff / kPx, static_cast<float>(t->xOff));
+                gPickObj = nullptr;
                 gSceneObjs[1]++;
             }
             continue;
@@ -649,7 +721,9 @@ static void buildScene(Batches& batches)
 
         const Tex* t = textureFor(frmKey(frm, obj->frame, obj->rotation), frm, obj->frame, obj->rotation);
         if (t != nullptr) {
+            gPickObj = obj;
             pushBillboard(batches, *t, gx, gz, -t->yOff / kPx, static_cast<float>(t->xOff));
+            gPickObj = nullptr;
             gSceneObjs[type == OBJ_TYPE_ITEM ? 2 : 3]++;
         }
     }
@@ -780,8 +854,15 @@ static bool openWindow()
     SDL_Window* prevWin = SDL_GL_GetCurrentWindow();
     SDL_GLContext prevCtx = SDL_GL_GetCurrentContext();
 
+    if (const char* sz = getenv("F2_VIEW3D_SIZE")) sscanf(sz, "%dx%d", &gW, &gH);
     gWin = SDL_CreateWindow("Fallout 2 Dualscreen - 3D view (spike)", SDL_WINDOWPOS_UNDEFINED, SDL_WINDOWPOS_UNDEFINED, gW, gH,
         SDL_WINDOW_OPENGL | SDL_WINDOW_RESIZABLE | SDL_WINDOW_SHOWN);
+    if (gWin != nullptr) {
+        int px, py;
+        if (const char* ps = getenv("F2_VIEW3D_POS")) {
+            if (sscanf(ps, "%d,%d", &px, &py) == 2) SDL_SetWindowPosition(gWin, px, py);
+        }
+    }
     if (gWin == nullptr) {
         debugPrint("VIEW3D: window failed: %s\n", SDL_GetError());
         return false;
@@ -865,6 +946,10 @@ static void closeWindow()
         if (kv.second.id != 0) v3_glDeleteTextures(1, &kv.second.id);
     }
     gTex.clear();
+    gTextTex.clear();
+    if (gCaptured && !gAuto) SDL_SetRelativeMouseMode(SDL_FALSE);
+    gCaptured = false;
+    gControl = false;
     SDL_GL_DeleteContext(gCtx);
     SDL_DestroyWindow(gWin);
     gWin = nullptr;
@@ -975,11 +1060,207 @@ static Object* nearestCritter(float* ox, float* oz)
 }
 
 // Returns true when the auto script wants to exit.
+
+// Scripted play test (F2_VIEW3D_PLAY=1 with F2_VIEW3D_AUTO): drives control mode
+// through gKeys / request flags only; every action is issued by controlTick through
+// the engine's player commands, like real input would.
+static Object* nearestOfType(ObjectType want, bool aliveOnly, bool noContainer = false)
+{
+    Object* best = nullptr;
+    float bd = 1e9f;
+    float dx0, dz0;
+    hexGround(gDude->tile, 0, 0, &dx0, &dz0);
+    for (Object* o = objectFindFirstAtElevation(gDude->elevation); o != nullptr; o = objectFindNextAtElevation()) {
+        if (o == gDude || o->tile == -1 || (o->flags & OBJECT_HIDDEN) != 0) continue;
+        if (FrmId(o).objectType() != want) continue;
+        if (aliveOnly && critterIsDead(o)) continue;
+        if (want == OBJ_TYPE_CRITTER && !_obj_action_can_talk_to(o)) continue;
+        if (want == OBJ_TYPE_ITEM && noContainer && itemGetType(o) == ITEM_TYPE_CONTAINER) continue;
+        float x, z;
+        hexGround(o->tile, 0, 0, &x, &z);
+        float d = (x - dx0) * (x - dx0) + (z - dz0) * (z - dz0);
+        if (d < bd) {
+            bd = d;
+            best = o;
+        }
+    }
+    return best;
+}
+
+static bool aimAt(Object* o)
+{
+    for (const Pick& pk : gPicks) {
+        if (pk.obj != o || pk.slab) continue;
+        float cx = 0, cy = 0, cz = 0;
+        for (int i = 0; i < 4; i++) { cx += pk.p[i][0] / 4; cy += pk.p[i][1] / 4; cz += pk.p[i][2] / 4; }
+        float dx = cx - gCam.x, dy = cy - gCam.y, dz = cz - gCam.z;
+        gCam.yaw = atan2f(dz, dx);
+        gCam.pitch = atan2f(dy, sqrtf(dx * dx + dz * dz));
+        return true;
+    }
+    return false;
+}
+
+static int itemCountAt(int tile, int pid)
+{
+    int n = 0;
+    for (Object* o = objectFindFirstAtLocation(gDude->elevation, tile); o != nullptr; o = objectFindNextAtLocation()) {
+        if (o->pid == pid) n++;
+    }
+    return n;
+}
+
+static void autoPlayStep()
+{
+    static int ps = 0, walkFrames = 0, waitFrames = 0, startTile = -1, itemTile = -1, itemPid = -1, itemCount0 = 0;
+    static Object* item = nullptr;
+    static Object* npc = nullptr;
+    static Object* walkTgt = nullptr;
+    static const char* tag = "";
+    auto log = [&](const char* what) {
+        fprintf(stderr, "PLAY: %s | dude tile %d hover '%s' moves %d\n", what, gDude->tile, gHoverName, gMoveCount);
+        fflush(stderr);
+    };
+    const float kPi = static_cast<float>(M_PI);
+    switch (ps) {
+    case 0: {
+        if (gDude == nullptr || gDude->tile == -1 || isoIsDisabled()) {
+            gAutoWait = 5;
+            break;
+        }
+        const char* env = getenv("F2_VIEW3D_PLAY_LOAD"); // else the game was started on the map with --dev-map
+        if (env != nullptr && *env != '\0') {
+            char name[64];
+            snprintf(name, sizeof(name), "%s", env);
+            fprintf(stderr, "PLAY: loading map %s rc=%d\n", name, mapLoadByName(name));
+            tileWindowRefresh();
+        }
+        gAutoWait = 60;
+        ps = 1;
+        break;
+    }
+    case 1: {
+        gControl = true;
+        gFree = false;
+        walkTgt = nearestOfType(OBJ_TYPE_ITEM, false);
+        item = nearestOfType(OBJ_TYPE_ITEM, false, true);
+        if (item != nullptr) walkTgt = item;
+        npc = nearestOfType(OBJ_TYPE_CRITTER, true);
+        float dx0, dz0, x, z;
+        hexGround(gDude->tile, 0, 0, &dx0, &dz0);
+        Object* look = walkTgt != nullptr ? walkTgt : npc;
+        if (look != nullptr) {
+            hexGround(look->tile, 0, 0, &x, &z);
+            gCam.yaw = atan2f(z - dz0, x - dx0);
+        }
+        gCam.pitch = -0.03f;
+        startTile = gDude->tile;
+        fprintf(stderr, "PLAY: map %s dude tile %d item %s (tile %d, %d hexes) npc %s (tile %d, %d hexes)\n", gMapHeader.name, gDude->tile,
+            item ? objectGetName(item) : "none", item ? item->tile : -1, item ? tileDistanceBetween(gDude->tile, item->tile) : -1,
+            npc ? objectGetName(npc) : "none", npc ? npc->tile : -1, npc ? tileDistanceBetween(gDude->tile, npc->tile) : -1);
+        if (getenv("F2_VIEW3D_PLAY_SCAN") != nullptr) exit(EXIT_SUCCESS);
+        gAutoWait = 8;
+        ps = 2;
+        break;
+    }
+    case 2:
+        saveShot("fp_walk_before");
+        log("before walk");
+        gKeys[SDL_SCANCODE_W] = true;
+        walkFrames = 0;
+        ps = 3;
+        break;
+    case 3:
+        walkFrames++;
+        if (walkTgt != nullptr && tileDistanceBetween(walkTgt->tile, gDude->tile) > 1) { // steer like mouse-look would: keep the target ahead
+            float dx0, dz0, x, z;
+            hexGround(gDude->tile, 0, 0, &dx0, &dz0);
+            hexGround(walkTgt->tile, 0, 0, &x, &z);
+            gCam.yaw = atan2f(z - dz0, x - dx0);
+        }
+        gKeys[SDL_SCANCODE_LSHIFT] = true; // run rule
+        if ((walkTgt != nullptr && walkTgt == item ? tileDistanceBetween(item->tile, gDude->tile) <= 6 : tileDistanceBetween(startTile, gDude->tile) >= 5) || walkFrames > 700) {
+            gKeys[SDL_SCANCODE_LSHIFT] = false;
+            gKeys[SDL_SCANCODE_W] = false;
+            waitFrames = 0;
+            ps = 4;
+        }
+        break;
+    case 4:
+        if (animationIsBusy(gDude) && ++waitFrames < 200) break;
+        saveShot("fp_walk_after");
+        fprintf(stderr, "PLAY: walked %d hexes from tile %d to %d in %d frames, %d steps issued\n", tileDistanceBetween(startTile, gDude->tile), startTile, gDude->tile, walkFrames, gMoveCount);
+        gCam.yaw += kPi / 2; // turn 90 degrees (mouse-look equivalent)
+        gAutoWait = 6;
+        ps = 5;
+        break;
+    case 5:
+        saveShot("fp_turned_left");
+        item = nearestOfType(OBJ_TYPE_ITEM, false, true);
+        if (item != nullptr) {
+            itemTile = item->tile;
+            itemPid = item->pid;
+            itemCount0 = itemCountAt(itemTile, itemPid);
+            if (!aimAt(item)) fprintf(stderr, "PLAY: item has no billboard to aim at\n");
+        }
+        gAutoWait = 6;
+        ps = 6;
+        break;
+    case 6:
+        log("aimed at item");
+        saveShot("fp_hover_item");
+        if (item != nullptr && gHoverObj == item) {
+            gUseReq = true; // E
+            fprintf(stderr, "PLAY: E on '%s'\n", gHoverName);
+        } else {
+            fprintf(stderr, "PLAY: hover did not land on the item (hover obj %p)\n", (void*)gHoverObj);
+        }
+        waitFrames = 0;
+        ps = 7;
+        break;
+    case 7:
+        if (++waitFrames < 700 && (waitFrames < 10 || animationIsBusy(gDude))) break;
+        fprintf(stderr, "PLAY: pickup %s after %d frames (items of that kind on its hex: %d -> %d)\n", itemCountAt(itemTile, itemPid) < itemCount0 ? "DONE" : "not done", waitFrames, itemCount0, itemCountAt(itemTile, itemPid));
+        gAutoWait = 20;
+        ps = 8;
+        break;
+    case 8:
+        if (animationIsBusy(gDude)) break;
+        // the NPC chosen at the start (known reachable from the spawn)
+        if (npc != nullptr && !aimAt(npc)) fprintf(stderr, "PLAY: npc has no billboard to aim at\n");
+        gAutoWait = 12;
+        ps = 9;
+        break;
+    case 9:
+        log("aimed at npc");
+        saveShot("fp_hover");
+        if (npc != nullptr && gHoverObj == npc) {
+            gUseReq = true;
+            fprintf(stderr, "PLAY: E on '%s' (talk)\n", gHoverName);
+        } else {
+            fprintf(stderr, "PLAY: hover did not land on the npc\n");
+        }
+        waitFrames = 0;
+        ps = 10;
+        break;
+    case 10:
+        if (++waitFrames < 1000) break;
+        fprintf(stderr, "PLAY: no dialogue after 1000 frames; done\n");
+        fflush(stderr);
+        exit(EXIT_SUCCESS);
+    }
+    (void)tag;
+}
+
 static void autoStep()
 {
     if (!gAuto) return;
     if (gAutoWait > 0) {
         gAutoWait--;
+        return;
+    }
+    if (gPlay) {
+        autoPlayStep();
         return;
     }
     float dx0, dz0;
@@ -1281,6 +1562,243 @@ static void drawSky(const SkyState& k)
     v3_glEnable(GL_CULL_FACE);
 }
 
+
+// ---------------------------------------------------------------------------
+// Control mode: picking, movement and actions go through the engine's own
+// player commands (player_commands.h), the same ones a 2D mouse click uses.
+// ---------------------------------------------------------------------------
+
+static void groundToTile(float x, float z, int* tile)
+{
+    float X = x * 768.0f, Z = z * 768.0f;
+    float dx = (48.0f * X + 32.0f * Z) / 1536.0f;
+    float dy = (-12.0f * X + 24.0f * Z) / 1536.0f;
+    *tile = tileFromScreenXY(static_cast<int>(gRefSx + dx), static_cast<int>(gRefSy + dy));
+}
+
+static void camRay(float* o, float* d)
+{
+    float cp = cosf(gCam.pitch);
+    o[0] = gCam.x; o[1] = gCam.y; o[2] = gCam.z;
+    d[0] = cp * cosf(gCam.yaw); d[1] = sinf(gCam.pitch); d[2] = cp * sinf(gCam.yaw);
+}
+
+static void updatePick()
+{
+    gHoverObj = nullptr;
+    gHoverTile = -1;
+    gHoverName[0] = '\0';
+    float o[3], d[3];
+    camRay(o, d);
+    float best = 1e9f;
+    for (const Pick& pk : gPicks) {
+        float t = -1;
+        if (pk.slab) {
+            float ax = cosf(pk.a), az = sinf(pk.a), nx = -az, nz = ax;
+            float lo[3] = { (o[0] - pk.cx) * ax + (o[2] - pk.cz) * az, o[1], (o[0] - pk.cx) * nx + (o[2] - pk.cz) * nz };
+            float ld[3] = { d[0] * ax + d[2] * az, d[1], d[0] * nx + d[2] * nz };
+            float lim0[3] = { -pk.hl, 0, -pk.ht }, lim1[3] = { pk.hl, pk.height, pk.ht };
+            float tmin = 0.05f, tmax = 1e9f;
+            bool ok = true;
+            for (int i = 0; i < 3 && ok; i++) {
+                if (fabsf(ld[i]) < 1e-7f) {
+                    if (lo[i] < lim0[i] || lo[i] > lim1[i]) ok = false;
+                } else {
+                    float t0 = (lim0[i] - lo[i]) / ld[i], t1 = (lim1[i] - lo[i]) / ld[i];
+                    if (t0 > t1) std::swap(t0, t1);
+                    if (t0 > tmin) tmin = t0;
+                    if (t1 < tmax) tmax = t1;
+                    if (tmin > tmax) ok = false;
+                }
+            }
+            if (ok) t = tmin;
+        } else {
+            float e1[3] = { pk.p[1][0] - pk.p[0][0], pk.p[1][1] - pk.p[0][1], pk.p[1][2] - pk.p[0][2] };
+            float e2[3] = { pk.p[3][0] - pk.p[0][0], pk.p[3][1] - pk.p[0][1], pk.p[3][2] - pk.p[0][2] };
+            float n[3] = { e1[1] * e2[2] - e1[2] * e2[1], e1[2] * e2[0] - e1[0] * e2[2], e1[0] * e2[1] - e1[1] * e2[0] };
+            float den = n[0] * d[0] + n[1] * d[1] + n[2] * d[2];
+            if (fabsf(den) < 1e-7f) continue;
+            float w[3] = { pk.p[0][0] - o[0], pk.p[0][1] - o[1], pk.p[0][2] - o[2] };
+            t = (n[0] * w[0] + n[1] * w[1] + n[2] * w[2]) / den;
+            if (t < 0.05f) continue;
+            float h[3] = { o[0] + d[0] * t - pk.p[0][0], o[1] + d[1] * t - pk.p[0][1], o[2] + d[2] * t - pk.p[0][2] };
+            float u = (h[0] * e1[0] + h[1] * e1[1] + h[2] * e1[2]) / (e1[0] * e1[0] + e1[1] * e1[1] + e1[2] * e1[2]);
+            float v = (h[0] * e2[0] + h[1] * e2[1] + h[2] * e2[2]) / (e2[0] * e2[0] + e2[1] * e2[1] + e2[2] * e2[2]);
+            if (u < 0 || u > 1 || v < 0 || v > 1) continue;
+            if (pk.tex != nullptr) {
+            int px = static_cast<int>(u * pk.tex->w), py = static_cast<int>(v * pk.tex->h);
+            if (px >= pk.tex->w) px = pk.tex->w - 1;
+            if (py >= pk.tex->h) py = pk.tex->h - 1;
+            if (pk.tex->alpha[static_cast<size_t>(py) * pk.tex->w + px] == 0) continue; // empty pixel
+            }
+        }
+        if (t > 0 && t < best) {
+            best = t;
+            gHoverObj = pk.obj;
+        }
+    }
+    // Floor plane.
+    if (d[1] < -1e-4f) {
+        float t = -o[1] / d[1];
+        if (t > 0 && t < 200.0f) groundToTile(o[0] + d[0] * t, o[2] + d[2] * t, &gHoverTile);
+    }
+    if (gHoverObj != nullptr) {
+        const char* nm = objectGetName(gHoverObj);
+        if (nm != nullptr) snprintf(gHoverName, sizeof(gHoverName), "%s", nm);
+    }
+}
+
+static void setCapture(bool on)
+{
+    if (gAuto) { gCaptured = on; return; } // Xvfb test: no real pointer capture
+    if (on != gCaptured) {
+        SDL_SetRelativeMouseMode(on ? SDL_TRUE : SDL_FALSE);
+        gCaptured = on;
+    }
+}
+
+static void controlTick()
+{
+    bool combat = isInCombat();
+    bool menu = isoIsDisabled();
+    bool want = gControl && !combat && !menu;
+    setCapture(want);
+    gCombatBanner = gControl && combat;
+    gMenuPause = gControl && menu;
+    if (!gControl) return;
+    updatePick();
+    if (!want) {
+        gUseReq = gLookReq = gClickReq = false;
+        return;
+    }
+
+    bool shift = gKeys[SDL_SCANCODE_LSHIFT] || gKeys[SDL_SCANCODE_RSHIFT];
+    if (gUseReq || gClickReq) {
+        if (gHoverObj != nullptr) {
+            playerPrimaryAction(gHoverObj);
+        } else if (gClickReq && gHoverTile != -1) {
+            playerMoveTo(gHoverTile, shift); // like a 2D click on the floor
+        }
+    } else if (gLookReq && gHoverObj != nullptr) {
+        playerLook(gHoverObj);
+    }
+    gUseReq = gLookReq = gClickReq = false;
+
+    // WASD: step to the neighbouring hex closest to the wanted direction.
+    float fw = (gKeys[SDL_SCANCODE_W] ? 1.0f : 0.0f) - (gKeys[SDL_SCANCODE_S] ? 1.0f : 0.0f);
+    float rt = (gKeys[SDL_SCANCODE_D] ? 1.0f : 0.0f) - (gKeys[SDL_SCANCODE_A] ? 1.0f : 0.0f);
+    if ((fw != 0 || rt != 0) && gDude != nullptr && gDude->tile != -1 && !animationIsBusy(gDude)) {
+        float vx = fw * cosf(gCam.yaw) + rt * -sinf(gCam.yaw);
+        float vz = fw * sinf(gCam.yaw) + rt * cosf(gCam.yaw);
+        float vl = sqrtf(vx * vx + vz * vz);
+        vx /= vl;
+        vz /= vl;
+        float cx0, cz0;
+        hexGround(gDude->tile, 0, 0, &cx0, &cz0);
+        int bestTile = -1;
+        float bestDot = 0.5f;
+        for (int r = 0; r < 6; r++) {
+            int t = tileGetTileInDirection(gDude->tile, static_cast<Rotation>(r), 1);
+            if (t == -1) continue;
+            float x, z;
+            hexGround(t, 0, 0, &x, &z);
+            float l = sqrtf((x - cx0) * (x - cx0) + (z - cz0) * (z - cz0));
+            if (l < 1e-4f) continue;
+            float dot = ((x - cx0) * vx + (z - cz0) * vz) / l;
+            if (dot > bestDot) {
+                bestDot = dot;
+                bestTile = t;
+            }
+        }
+        if (bestTile != -1 && playerMoveTo(bestTile, shift) == 0) gMoveCount++;
+    }
+}
+
+static const TextTex* textTexture(const char* str)
+{
+    auto it = gTextTex.find(str);
+    if (it != gTextTex.end()) return &it->second;
+    TextTex tt;
+    int w = fontGetStringWidth(str) + 2, h = fontGetLineHeight() + 2;
+    if (w > 2 && h > 2) {
+        std::vector<unsigned char> idx(static_cast<size_t>(w) * h, 0);
+        fontDrawText(idx.data() + w + 1, str, w - 2, w, COLOR_WHITE);
+        std::vector<unsigned char> rgba(static_cast<size_t>(w) * h * 4, 0);
+        for (int y = 0; y < h; y++)
+            for (int x = 0; x < w; x++) {
+                unsigned char c = idx[y * w + x];
+                unsigned char* o = &rgba[(y * w + x) * 4];
+                if (c != 0) {
+                    o[0] = static_cast<unsigned char>(_currentGammaTable[_cmap[c * 3 + 0] & 63] << 2);
+                    o[1] = static_cast<unsigned char>(_currentGammaTable[_cmap[c * 3 + 1] & 63] << 2);
+                    o[2] = static_cast<unsigned char>(_currentGammaTable[_cmap[c * 3 + 2] & 63] << 2);
+                    o[3] = 255;
+                }
+            }
+        // 1 px black outline for readability on any background.
+        for (int y = 1; y < h - 1; y++)
+            for (int x = 1; x < w - 1; x++) {
+                if (rgba[(y * w + x) * 4 + 3] != 0) continue;
+                bool near = false;
+                for (int dy = -1; dy <= 1 && !near; dy++)
+                    for (int dx = -1; dx <= 1; dx++)
+                        if (rgba[((y + dy) * w + x + dx) * 4 + 3] == 255 && (rgba[((y + dy) * w + x + dx) * 4] + rgba[((y + dy) * w + x + dx) * 4 + 1] + rgba[((y + dy) * w + x + dx) * 4 + 2]) > 0) near = true;
+                if (near) rgba[(y * w + x) * 4 + 3] = 255;
+            }
+        tt.id = uploadRgba(rgba.data(), w, h);
+        tt.w = w;
+        tt.h = h;
+    }
+    return &gTextTex.emplace(str, tt).first->second;
+}
+
+// HUD in pixels: crosshair, hovered name, banners. Depth and cull off.
+static void drawOverlay()
+{
+    if (!gControl) return;
+    v3_glDisable(GL_DEPTH_TEST);
+    v3_glDisable(GL_CULL_FACE);
+    v3_glUseProgram(gProg);
+    const float ident[16] = { 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1 };
+    v3_glUniformMatrix4fv(gUMvp, 1, 0, ident);
+    v3_glUniform3f(U(gProg, "uCam"), 0, 0, 0);
+    v3_glUniform1f(U(gProg, "uFogDens"), 0);
+    v3_glUniform3f(U(gProg, "uTint"), 1, 1, 1);
+    v3_glBindVertexArray(gVao);
+    v3_glBindBuffer(GL_ARRAY_BUFFER, gVbo);
+    auto rect = [&](GLuint tex, float x0, float y0, float x1, float y1) { // pixels, origin top-left
+        float nx0 = x0 * 2.0f / gW - 1, nx1 = x1 * 2.0f / gW - 1, ny0 = 1 - y0 * 2.0f / gH, ny1 = 1 - y1 * 2.0f / gH;
+        float p[4][3] = { { nx0, ny0, 0 }, { nx1, ny0, 0 }, { nx1, ny1, 0 }, { nx0, ny1, 0 } };
+        std::vector<Vertex> v;
+        pushQuad(v, p, 1.0f);
+        v3_glBindTexture(GL_TEXTURE_2D, tex);
+        v3_glBufferData(GL_ARRAY_BUFFER, static_cast<GLsizeiptr>(v.size() * sizeof(Vertex)), v.data(), GL_STREAM_DRAW);
+        v3_glDrawArrays(GL_TRIANGLES, 0, static_cast<GLsizei>(v.size()));
+    };
+    float cx = gW * 0.5f, cy = gH * 0.5f;
+    bool active = !gCombatBanner && !gMenuPause;
+    if (active) {
+        rect(gWhiteTex, cx - 12, cy - 1, cx - 4, cy + 1);
+        rect(gWhiteTex, cx + 4, cy - 1, cx + 12, cy + 1);
+        rect(gWhiteTex, cx - 1, cy - 12, cx + 1, cy - 4);
+        rect(gWhiteTex, cx - 1, cy + 4, cx + 1, cy + 12);
+    }
+    auto text = [&](const char* s, float tx, float ty, float scale) {
+        const TextTex* t = textTexture(s);
+        if (t == nullptr || t->id == 0) return;
+        float w = t->w * scale, h = t->h * scale;
+        rect(t->id, tx - w / 2, ty, tx + w / 2, ty + h);
+    };
+    v3_glEnable(GL_BLEND);
+    v3_glBlendFunc(0x302, 0x303);
+    if (gCombatBanner) text("COMBAT: use the 2D view", cx, 40, 3.0f);
+    else if (gMenuPause) text("PAUSED: 2D menu open", cx, 40, 3.0f);
+    else if (gHoverName[0] != '\0') text(gHoverName, cx, cy + 24, 2.5f);
+    v3_glDisable(GL_BLEND);
+    v3_glEnable(GL_DEPTH_TEST);
+    v3_glEnable(GL_CULL_FACE);
+}
+
 void view3dTick()
 {
     static bool init = false;
@@ -1291,6 +1809,7 @@ void view3dTick()
         if (a != nullptr && *a != '\0') {
             gAuto = true;
             gShotDir = a;
+            gPlay = getenv("F2_VIEW3D_PLAY") != nullptr;
         }
     }
 
@@ -1329,6 +1848,7 @@ void view3dTick()
     for (int& n : gSceneObjs) n = 0;
     buildScene(batches);
     TRACE("scene built");
+    controlTick();
     autoStep();
     TRACE("autostep");
 
@@ -1370,6 +1890,7 @@ void view3dTick()
     }
     v3_glDepthMask(1);
     v3_glDisable(GL_BLEND);
+    drawOverlay();
     TRACE("drawn");
     gSceneVerts = verts;
     gSceneBatches = static_cast<int>(batches.size());
@@ -1404,6 +1925,10 @@ bool view3dHandleEvent(SDL_Event* e)
 
     if (gWin == nullptr) return false;
 
+    // A 2D menu (dialogue, inventory, barter, Pip-Boy...) disables the iso view:
+    // let go of the pointer so the 2D window can be used.
+    if (gControl && gCaptured && isoIsDisabled()) setCapture(false);
+
     switch (e->type) {
     case SDL_WINDOWEVENT:
         if (e->window.windowID == gWinId) {
@@ -1431,6 +1956,14 @@ bool view3dHandleEvent(SDL_Event* e)
                     }
                 } else if (sc == SDL_SCANCODE_R) {
                     gRoofs = !gRoofs;
+                } else if (sc == SDL_SCANCODE_TAB) {
+                    gControl = !gControl;
+                    if (gControl) gFree = false;
+                    if (!gControl) setCapture(false);
+                } else if (sc == SDL_SCANCODE_E && gControl) {
+                    gUseReq = true;
+                } else if (sc == SDL_SCANCODE_Q && gControl) {
+                    gLookReq = true;
                 } else if (sc == SDL_SCANCODE_H) {
                     // Debug: cycle the sky hour (live clock -> 6 -> 12 -> 17.7 -> 21 -> 1 -> live).
                     static const float hours[] = { 6.0f, 12.0f, 17.7f, 21.0f, 1.0f, -1.0f };
@@ -1446,6 +1979,13 @@ bool view3dHandleEvent(SDL_Event* e)
     case SDL_MOUSEBUTTONDOWN:
     case SDL_MOUSEBUTTONUP:
         if (e->button.windowID != gWinId) return false;
+        if (gControl) {
+            if (e->type == SDL_MOUSEBUTTONDOWN && gCaptured) {
+                if (e->button.button == SDL_BUTTON_LEFT) gClickReq = true;
+                if (e->button.button == SDL_BUTTON_RIGHT) gLookReq = true;
+            }
+            return true;
+        }
         if (e->button.button == SDL_BUTTON_RIGHT) {
             gLook = e->type == SDL_MOUSEBUTTONDOWN;
             SDL_SetRelativeMouseMode(gLook ? SDL_TRUE : SDL_FALSE);
@@ -1453,7 +1993,7 @@ bool view3dHandleEvent(SDL_Event* e)
         return true;
     case SDL_MOUSEMOTION:
         if (e->motion.windowID != gWinId) return false;
-        if (gLook) {
+        if (gLook || (gControl && gCaptured)) {
             gCam.yaw += e->motion.xrel * 0.0025f;
             gCam.pitch -= e->motion.yrel * 0.0025f;
             if (gCam.pitch > 1.5f) gCam.pitch = 1.5f;
