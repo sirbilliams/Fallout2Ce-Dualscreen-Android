@@ -1950,6 +1950,11 @@ bool view3dHandleEvent(SDL_Event* e)
             bool down = e->type == SDL_KEYDOWN;
             SDL_Scancode sc = e->key.keysym.scancode;
             if (sc < SDL_NUM_SCANCODES) gKeys[sc] = down;
+            // WASD in first person starts control mode by itself (no Tab needed).
+            if (down && !gControl && !gFree
+                && (sc == SDL_SCANCODE_W || sc == SDL_SCANCODE_A || sc == SDL_SCANCODE_S || sc == SDL_SCANCODE_D)) {
+                gControl = true;
+            }
             if (down && !e->key.repeat) {
                 if (sc == SDL_SCANCODE_F) {
                     gFree = !gFree;
