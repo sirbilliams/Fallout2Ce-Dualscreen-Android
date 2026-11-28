@@ -2250,7 +2250,8 @@ int tileView3dGetFloorFrame(int elevation, int squareTile)
     const FloorTileFrmId fid = FloorTileFrmId(gTileSquares[elevation]->tileFid[squareTile]);
     if ((fid.flags() & TileFlags::TemporarilyHidden) != TileFlags::None) return -1;
     TileFrameId frameId = fid.frameId<TileFrameId>();
-    if (frameId == TileFrameId::Invalid) frameId = TileFrameId::Last;
+    // The 2D view draws a black filler tile for Invalid; the 3D view leaves a hole.
+    if (frameId == TileFrameId::Invalid) return -1;
     return static_cast<int>(frameId);
 }
 

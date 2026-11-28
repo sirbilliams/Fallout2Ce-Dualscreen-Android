@@ -20,14 +20,17 @@
 
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 #include "art.h"
 #include "color.h"
 #include "debug.h"
 #include "lodepng.h"
+#include "light.h"
 #include "map.h"
 #include "object.h"
+#include "scripts.h"
 #include "tile.h"
 
 namespace fallout {
@@ -73,12 +76,15 @@ typedef ptrdiff_t GLsizeiptr;
 #define GL_VERSION 0x1F02
 #define GL_RENDERER 0x1F01
 #define GL_CULL_FACE 0xB44
+#define GL_BLEND 0xBE2
 
 #define GL_FUNCS(X)                                                                                         \
     X(void, glClear, (GLbitfield))                                                                          \
     X(void, glClearColor, (GLfloat, GLfloat, GLfloat, GLfloat))                                             \
     X(void, glEnable, (GLenum))                                                                             \
     X(void, glFrontFace, (GLenum))                                                                          \
+    X(void, glBlendFunc, (GLenum, GLenum))                                                                  \
+    X(void, glDepthMask, (GLboolean))                                                                       \
     X(void, glDisable, (GLenum))                                                                            \
     X(void, glViewport, (GLint, GLint, GLsizei, GLsizei))                                                   \
     X(void, glGenTextures, (GLsizei, GLuint*))                                                              \
@@ -110,7 +116,9 @@ typedef ptrdiff_t GLsizeiptr;
     X(void, glUseProgram, (GLuint))                                                                         \
     X(GLint, glGetUniformLocation, (GLuint, const GLchar*))                                                 \
     X(void, glUniformMatrix4fv, (GLint, GLsizei, GLboolean, const GLfloat*))                                \
-    X(void, glUniform1i, (GLint, GLint))
+    X(void, glUniform1i, (GLint, GLint))                                                                    \
+    X(void, glUniform1f, (GLint, GLfloat))                                                                  \
+    X(void, glUniform3f, (GLint, GLfloat, GLfloat, GLfloat))
 
 #define X(ret, name, args) static ret(*v3_##name) args = nullptr;
 GL_FUNCS(X)
@@ -154,6 +162,8 @@ struct Tex {
     int h = 0;
     int xOff = 0;
     int yOff = 0;
+    bool translucent = false;
+    GLuint avgId = 0; // 1x1 texture with the sprite's average colour (wall caps)
 };
 
 struct Cam {
@@ -165,8 +175,13 @@ struct Cam {
 static SDL_Window* gWin = nullptr;
 static SDL_GLContext gCtx = nullptr;
 static Uint32 gWinId = 0;
+static std::unordered_set<GLuint> gTranslucent; // stipple/shadow art, drawn blended last
 static GLuint gProg = 0, gVao = 0, gVbo = 0, gWhiteTex = 0;
 static GLint gUMvp = -1;
+static GLuint gSkyProg = 0, gSkyVao = 0;
+static float gFwdV[3], gRightV[3], gUpV[3];
+static float gFloorRatio = 0;
+static float gHourOv = -1.0f; // debug hour override (hours, 0..24), <0 = live game clock
 static std::unordered_map<uint64_t, Tex> gTex;
 static Cam gCam;
 static bool gFree = false;
@@ -254,7 +269,58 @@ static const Tex* textureFor(uint64_t key, const FrmId& frmId, int frame, Rotati
                 rgba[i * 4 + 2] = static_cast<unsigned char>(_currentGammaTable[_cmap[c * 3 + 2] & 63] << 2);
                 rgba[i * 4 + 3] = c == 0 ? 0 : 255;
             }
+            // Some art is stippled (a transparent pixel between four opaque
+            // ones, a 50% checker that the 2D view shows at 1:1). Fill those
+            // holes so magnified sprites are solid.
+            {
+                std::vector<unsigned char> src = rgba;
+                long holes = 0, opaque = 0;
+                for (int y = 1; y < h - 1; y++) {
+                    for (int x = 1; x < w - 1; x++) {
+                        unsigned char* o = &rgba[(static_cast<size_t>(y) * w + x) * 4];
+                        if (src[(static_cast<size_t>(y) * w + x) * 4 + 3] != 0) continue;
+                        const unsigned char* n[4] = { &src[(static_cast<size_t>(y) * w + x - 1) * 4], &src[(static_cast<size_t>(y) * w + x + 1) * 4],
+                            &src[(static_cast<size_t>(y - 1) * w + x) * 4], &src[(static_cast<size_t>(y + 1) * w + x) * 4] };
+                        if (n[0][3] && n[1][3] && n[2][3] && n[3][3]) {
+                            for (int c = 0; c < 3; c++) o[c] = static_cast<unsigned char>((n[0][c] + n[1][c] + n[2][c] + n[3][c]) / 4);
+                            o[3] = 255;
+                            holes++;
+                        }
+                    }
+                }
+                for (int i = 0; i < w * h; i++) opaque += src[i * 4 + 3] != 0;
+                // A half-stippled sprite is a shadow/haze overlay: draw it
+                // translucent instead of solid.
+                if (holes * 5 > opaque && opaque > 0) {
+                    for (int i = 0; i < w * h; i++) {
+                        if (rgba[i * 4 + 3] != 0) rgba[i * 4 + 3] = 120;
+                    }
+                    tex.translucent = true;
+                }
+            }
             tex.id = uploadRgba(rgba.data(), w, h);
+            if (tex.translucent) gTranslucent.insert(tex.id);
+            {
+                long r = 0, g = 0, b = 0, n = 0;
+                for (int i = 0; i < w * h; i++) {
+                    if (rgba[i * 4 + 3] == 0) continue;
+                    r += rgba[i * 4];
+                    g += rgba[i * 4 + 1];
+                    b += rgba[i * 4 + 2];
+                    n++;
+                }
+                if (n == 0) n = 1;
+                unsigned char avg[4] = { static_cast<unsigned char>(r / n), static_cast<unsigned char>(g / n), static_cast<unsigned char>(b / n), 255 };
+                tex.avgId = uploadRgba(avg, 1, 1);
+                if (gAuto && getenv("F2_VIEW3D_DBG")) {
+                    long chk = 0;
+                    for (int y = 1; y < h - 1; y++)
+                        for (int x = 1; x < w - 1; x++)
+                            if (data[y * w + x] == 0 && data[y * w + x - 1] && data[y * w + x + 1] && data[(y - 1) * w + x] && data[(y + 1) * w + x]) chk++;
+                    if (chk > 50) fprintf(stderr, "VIEW3D: CHECKER art type %d fid %x %dx%d chk %ld\n", frmId.objectType(), frmId.fid(), w, h, chk);
+                }
+                if (gAuto && getenv("F2_VIEW3D_DBG")) fprintf(stderr, "VIEW3D: avg %d,%d,%d type %d fid %x %dx%d n %ld\n", avg[0], avg[1], avg[2], frmId.objectType(), frmId.fid(), w, h, n);
+            }
             tex.w = w;
             tex.h = h;
             tex.xOff = art->xOffsets[rot];
@@ -326,31 +392,48 @@ static void pushScreenRectOnGround(std::vector<Vertex>& out, float sx, float sy,
     }
 }
 
-static void pushBox(Batches& batches, GLuint tex, float cx, float cz, float half, float height)
+// Oriented wall slab: centre (cx,cz), axis angle `a`, half length hl, half
+// thickness ht. Each long side and end shows the whole sprite; the cap is the
+// sprite's average colour. No faces overlap those of the neighbouring slabs
+// (overlapping coplanar faces z-fought into a checkerboard).
+static void pushSlab(Batches& batches, const Tex& t, float cx, float cz, float a, float hl, float ht, float height)
 {
-    std::vector<Vertex>& out = batches[tex];
-    const float x0 = cx - half, x1 = cx + half, z0 = cz - half, z1 = cz + half;
-    // Four sides, each textured with the whole sprite, outward facing.
-    {
-        float p[4][3] = { { x0, height, z1 }, { x1, height, z1 }, { x1, 0, z1 }, { x0, 0, z1 } }; // +z
-        pushQuad(out, p, 1.0f);
+    std::vector<Vertex>& out = batches[t.id];
+    const float dx = cosf(a), dz = sinf(a);
+    const float nx = -dz, nz = dx;
+    // Face with outward normal m, centre c, half width hw; viewer's right is (mz,-mx).
+    auto face = [&](float mx, float mz, float fcx, float fcz, float hw, float shade) {
+        float rx = mz, rz = -mx;
+        float p[4][3] = {
+            { fcx - rx * hw, height, fcz - rz * hw },
+            { fcx + rx * hw, height, fcz + rz * hw },
+            { fcx + rx * hw, 0, fcz + rz * hw },
+            { fcx - rx * hw, 0, fcz - rz * hw },
+        };
+        pushQuad(out, p, shade);
+    };
+    face(nx, nz, cx + nx * ht, cz + nz * ht, hl, 0.95f);
+    face(-nx, -nz, cx - nx * ht, cz - nz * ht, hl, 0.75f);
+    face(dx, dz, cx + dx * hl, cz + dz * hl, ht, 0.85f);
+    face(-dx, -dz, cx - dx * hl, cz - dz * hl, ht, 0.65f);
+    // Cap, wound clockwise seen from above.
+    float c[4][2] = {
+        { cx - dx * hl - nx * ht, cz - dz * hl - nz * ht },
+        { cx + dx * hl - nx * ht, cz + dz * hl - nz * ht },
+        { cx + dx * hl + nx * ht, cz + dz * hl + nz * ht },
+        { cx - dx * hl + nx * ht, cz - dz * hl + nz * ht },
+    };
+    float cr = (c[1][0] - c[0][0]) * (c[2][1] - c[0][1]) - (c[1][1] - c[0][1]) * (c[2][0] - c[0][0]);
+    if (cr < 0) {
+        std::swap(c[1], c[3]);
     }
-    {
-        float p[4][3] = { { x1, height, z0 }, { x0, height, z0 }, { x0, 0, z0 }, { x1, 0, z0 } }; // -z
-        pushQuad(out, p, 0.75f);
+    float p[4][3];
+    for (int i = 0; i < 4; i++) {
+        p[i][0] = c[i][0];
+        p[i][1] = height;
+        p[i][2] = c[i][1];
     }
-    {
-        float p[4][3] = { { x1, height, z1 }, { x1, height, z0 }, { x1, 0, z0 }, { x1, 0, z1 } }; // +x
-        pushQuad(out, p, 0.9f);
-    }
-    {
-        float p[4][3] = { { x0, height, z0 }, { x0, height, z1 }, { x0, 0, z1 }, { x0, 0, z0 } }; // -x
-        pushQuad(out, p, 0.65f);
-    }
-    // Top: flat grey.
-    std::vector<Vertex>& top = batches[gWhiteTex];
-    float p[4][3] = { { x0, height, z0 }, { x1, height, z0 }, { x1, height, z1 }, { x0, height, z1 } };
-    pushQuad(top, p, 0.55f);
+    pushQuad(batches[t.avgId], p, 0.8f);
 }
 
 static float wrapPi(float a)
@@ -382,6 +465,8 @@ static void computeRotationAngles()
     gOrigCamAngle = atan2f(dz - oz, dx - ox);
 }
 
+static float gBias = 0; // per-object push toward the camera (see buildScene)
+
 static void pushBillboard(Batches& batches, const Tex& t, float gx, float gz, float lift, float xShiftPx)
 {
     float nx = gCam.x - gx, nz = gCam.z - gz;
@@ -389,6 +474,10 @@ static void pushBillboard(Batches& batches, const Tex& t, float gx, float gz, fl
     if (len < 1e-4f) return;
     nx /= len;
     nz /= len;
+    // Objects sharing a hex (or overlapping in 2D) have the same depth; the 2D
+    // renderer orders them by list position, so later ones are nudged forward.
+    gx += nx * gBias;
+    gz += nz * gBias;
     float rx = nz, rz = -nx; // camera right, seen from the camera
     float hw = t.w / kPx * 0.5f;
     float hh = t.h / kPx;
@@ -404,8 +493,10 @@ static void pushBillboard(Batches& batches, const Tex& t, float gx, float gz, fl
 }
 
 #define TRACE(s) do { if (gAuto) { fprintf(stderr, "VIEW3D: trace %s\n", s); fflush(stderr);} } while (0)
+static int gHide = -1;
 static void buildScene(Batches& batches)
 {
+    if (gHide < 0) { const char* h = getenv("F2_VIEW3D_HIDE"); gHide = h ? atoi(h) : 0; }
     TRACE("build start");
     int elevation = gDude != nullptr ? gDude->elevation : 0;
 
@@ -418,7 +509,7 @@ static void buildScene(Batches& batches)
     int gh = tileView3dSquareGridHeight();
     for (int sq = 0; sq < gw * gh; sq++) {
         int frame = tileView3dGetFloorFrame(elevation, sq);
-        if (frame >= 0) {
+        if (frame >= 0 && !(gHide & 4)) {
             TileFrmId frm(static_cast<TileFrameId>(frame));
             const Tex* t = textureFor(frmKey(frm, 0, 0) ^ 0x1000000000000ull, frm, 0, ROTATION_NE);
             if (t != nullptr) {
@@ -442,7 +533,19 @@ static void buildScene(Batches& batches)
     }
 
     TRACE("floors done");
+
+    // Wall hexes of this elevation, to orient each slab along its neighbours.
+    std::unordered_set<int> wallTiles;
+    for (Object* obj = objectFindFirstAtElevation(elevation); obj != nullptr; obj = objectFindNextAtElevation()) {
+        if ((obj->flags & OBJECT_HIDDEN) == 0 && obj->tile != -1 && FrmId(obj).objectType() == OBJ_TYPE_WALL) {
+            FrmId f(obj);
+            const Tex* t = textureFor(frmKey(f, obj->frame, 0), f, obj->frame, ROTATION_NE);
+            if (t != nullptr && t->w >= 4 && t->h >= 4) wallTiles.insert(obj->tile); // 1x1 art = invisible blocker
+        }
+    }
+
     // Objects.
+    std::unordered_map<int, int> perTile;
     for (Object* obj = objectFindFirstAtElevation(elevation); obj != nullptr; obj = objectFindNextAtElevation()) {
         if ((obj->flags & OBJECT_HIDDEN) != 0 || obj->tile == -1) continue;
         FrmId frm(obj);
@@ -452,16 +555,37 @@ static void buildScene(Batches& batches)
 
         float gx, gz;
         hexGround(obj->tile, static_cast<float>(obj->x), static_cast<float>(obj->y), &gx, &gz);
+        gBias = 0.03f * static_cast<float>(perTile[obj->tile]++);
 
         if (type == OBJ_TYPE_WALL) {
+            if (gHide & 1) continue;
             const Tex* t = textureFor(frmKey(frm, obj->frame, 0), frm, obj->frame, ROTATION_NE);
-            if (t != nullptr) {
-                pushBox(batches, t->id, gx, gz, 0.8f, kWallHeight);
+            if (t != nullptr && t->w >= 4 && t->h >= 4) {
+                // Axis: toward a wall neighbour (prefer an opposite pair); a lone
+                // wall is a small pillar.
+                float angle = gRotAngle[0];
+                float hl = 0.45f, ht = 0.45f;
+                int found = -1;
+                for (int r = 0; r < 3 && found < 0; r++) {
+                    int a = tileGetTileInDirection(obj->tile, static_cast<Rotation>(r), 1);
+                    int b = tileGetTileInDirection(obj->tile, static_cast<Rotation>(r + 3), 1);
+                    if (wallTiles.count(a) && wallTiles.count(b)) found = r;
+                }
+                for (int r = 0; r < 6 && found < 0; r++) {
+                    if (wallTiles.count(tileGetTileInDirection(obj->tile, static_cast<Rotation>(r), 1))) found = r;
+                }
+                if (found >= 0) {
+                    angle = gRotAngle[found];
+                    hl = 0.5f;
+                    ht = 0.2f;
+                }
+                pushSlab(batches, *t, gx, gz, angle, hl, ht, kWallHeight);
                 gSceneObjs[0]++;
             }
             continue;
         }
 
+        if (type != OBJ_TYPE_WALL && (gHide & 2)) continue;
         if ((obj->flags & OBJECT_FLAT) != 0) {
             // Decals, blood, rugs: lie on the ground, screen rect as in 2D.
             const Tex* t = textureFor(frmKey(frm, obj->frame, obj->rotation), frm, obj->frame, obj->rotation);
@@ -538,6 +662,9 @@ static void buildMvp(float* mvp)
     rz /= rl;
     // Up = r x f.
     float ux = ry * fz - rz * fy, uy = rz * fx - rx * fz, uz = rx * fy - ry * fx;
+    gFwdV[0] = fx; gFwdV[1] = fy; gFwdV[2] = fz;
+    gRightV[0] = rx; gRightV[1] = ry; gRightV[2] = rz;
+    gUpV[0] = ux; gUpV[1] = uy; gUpV[2] = uz;
     float view[16] = {
         rx, ux, -fx, 0,
         ry, uy, -fy, 0,
@@ -566,11 +693,46 @@ static void buildMvp(float* mvp)
 
 static const char* kVs = "#version 330 core\n"
                          "layout(location=0) in vec3 p; layout(location=1) in vec2 uv; layout(location=2) in float sh;\n"
-                         "uniform mat4 mvp; out vec2 vuv; out float vsh;\n"
-                         "void main(){ vuv=uv; vsh=sh; gl_Position=mvp*vec4(p,1.0); }\n";
+                         "uniform mat4 mvp; out vec2 vuv; out float vsh; out vec3 vpos;\n"
+                         "void main(){ vuv=uv; vsh=sh; vpos=p; gl_Position=mvp*vec4(p,1.0); }\n";
 static const char* kFs = "#version 330 core\n"
-                         "in vec2 vuv; in float vsh; uniform sampler2D tex; out vec4 col;\n"
-                         "void main(){ vec4 c=texture(tex,vuv); if(c.a<0.5) discard; col=vec4(c.rgb*vsh,1.0); }\n";
+                         "in vec2 vuv; in float vsh; in vec3 vpos; uniform sampler2D tex; out vec4 col;\n"
+                         "uniform vec3 uCam; uniform vec3 uFogCol; uniform float uFogDens; uniform vec3 uTint;\n"
+                         "void main(){ vec4 c=texture(tex,vuv); if(c.a<0.02) discard;\n"
+                         "  vec3 rgb=c.rgb*vsh*uTint;\n"
+                         "  float f=min(1.0-exp(-length(vpos-uCam)*uFogDens),0.94);\n"
+                         "  col=vec4(mix(rgb,uFogCol,f),c.a); }\n";
+
+// Procedural sky: a fullscreen triangle, ray direction rebuilt from the camera basis.
+static const char* kSkyVs = "#version 330 core\n"
+                            "out vec2 ndc;\n"
+                            "void main(){ vec2 q=vec2(float((gl_VertexID<<1)&2),float(gl_VertexID&2));\n"
+                            "  ndc=q*2.0-1.0; gl_Position=vec4(ndc,0.0,1.0); }\n";
+static const char* kSkyFs = "#version 330 core\n"
+                            "in vec2 ndc; out vec4 col;\n"
+                            "uniform vec3 uRight,uUp,uFwd; uniform float uTanY,uAspect;\n"
+                            "uniform vec3 uZen,uHor,uSunDir,uMoonDir; uniform float uDay,uNight,uInterior;\n"
+                            "float hash(vec3 q){ return fract(sin(dot(q,vec3(12.9898,78.233,37.719)))*43758.5453); }\n"
+                            "void main(){\n"
+                            "  vec3 r=normalize(uFwd+ndc.x*uTanY*uAspect*uRight+ndc.y*uTanY*uUp);\n"
+                            "  if(uInterior>0.5){ col=vec4(uHor,1.0); return; }\n"
+                            "  float h=r.y;\n"
+                            "  float t=pow(clamp(h,0.0,1.0),0.55);\n"
+                            "  vec3 sky=mix(uHor,uZen,t);\n"
+                            "  float up=smoothstep(-0.02,0.03,h);\n"
+                            "  float sd=max(dot(r,uSunDir),0.0);\n"
+                            "  float sunUp=clamp(uSunDir.y*4.0+0.6,0.0,1.0);\n"
+                            "  sky+=vec3(1.0,0.62,0.30)*pow(sd,6.0)*0.30*sunUp;\n"
+                            "  sky+=vec3(1.0,0.85,0.60)*pow(sd,64.0)*0.5*sunUp;\n"
+                            "  sky=mix(sky,vec3(1.0,0.96,0.82)*2.0,smoothstep(0.99935,0.99965,sd)*sunUp*up);\n"
+                            "  float md=max(dot(r,uMoonDir),0.0);\n"
+                            "  sky+=vec3(0.30,0.35,0.50)*pow(md,40.0)*0.35*uNight*up;\n"
+                            "  sky=mix(sky,vec3(0.90,0.92,0.98),smoothstep(0.9991,0.9994,md)*uNight*up);\n"
+                            "  vec3 g=floor(r*170.0); float hs=hash(g);\n"
+                            "  float star=step(0.9965,hs)*(0.4+0.6*hash(g+7.0))*uNight*up*smoothstep(0.0,0.12,h);\n"
+                            "  sky+=vec3(star);\n"
+                            "  col=vec4(sky,1.0);\n"
+                            "}\n";
 
 static GLuint compile(GLenum type, const char* src)
 {
@@ -635,6 +797,15 @@ static bool openWindow()
     v3_glGetProgramiv(gProg, GL_LINK_STATUS, &ok);
     if (!ok) debugPrint("VIEW3D: program link failed\n");
     gUMvp = v3_glGetUniformLocation(gProg, "mvp");
+
+    GLuint svs = compile(GL_VERTEX_SHADER, kSkyVs), sfs = compile(GL_FRAGMENT_SHADER, kSkyFs);
+    gSkyProg = v3_glCreateProgram();
+    v3_glAttachShader(gSkyProg, svs);
+    v3_glAttachShader(gSkyProg, sfs);
+    v3_glLinkProgram(gSkyProg);
+    v3_glGetProgramiv(gSkyProg, GL_LINK_STATUS, &ok);
+    if (!ok) debugPrint("VIEW3D: sky program link failed\n");
+    v3_glGenVertexArrays(1, &gSkyVao); // attribute-less: the vertex shader uses gl_VertexID
 
     v3_glGenVertexArrays(1, &gVao);
     v3_glBindVertexArray(gVao);
@@ -872,11 +1043,212 @@ static void autoStep()
         break;
     case 6:
         saveShot("fp_turned");
+        gAutoStage = 7;
+        gAutoWait = 2;
+        break;
+    case 7: // sky shots on an open map (F2_VIEW3D_MAP) and a roofed-over one (F2_VIEW3D_MAP2)
+    case 12: {
+        const char* env = getenv(gAutoStage == 7 ? "F2_VIEW3D_MAP" : "F2_VIEW3D_MAP2");
+        if (env == nullptr || *env == '\0') {
+            gAutoStage = 20;
+            break;
+        }
+        char name[64];
+        snprintf(name, sizeof(name), "%s", env);
+        fprintf(stderr, "VIEW3D: loading map %s\n", name);
+        int rc = mapLoadByName(name);
+        fprintf(stderr, "VIEW3D: mapLoadByName rc=%d\n", rc);
+        gAutoWait = 40;
+        gAutoStage = gAutoStage == 7 ? 8 : 13;
+        break;
+    }
+    case 8:
+    case 9:
+    case 10:
+    case 11: {
+        // 8 = prepare day; saves follow the stage that set the hour.
+        static const float hrs[] = { 15.0f, 17.7f, 20.5f };
+        static const char* names[] = { "sky_day", "sky_dusk", "sky_night" };
+        if (gAutoStage > 8) saveShot(names[gAutoStage - 9]);
+        if (gAutoStage == 11) {
+            gAutoStage = 12;
+            gAutoWait = 1;
+            break;
+        }
+        gHourOv = hrs[gAutoStage - 8];
+        gFree = true;
+        gCam.x = dx0;
+        gCam.z = dz0;
+        gCam.y = kEyeHeight;
+        {
+            float phi = (gHourOv - 6.0f) / 12.0f * kPi;
+            float sy = sinf(phi) * 0.85f;
+            float sx = -cosf(phi), sz = -0.35f;
+            float sgn = sy >= 0 ? 1.0f : -1.0f; // aim at the sun by day, the moon by night
+            gCam.yaw = atan2f(sz * sgn, sx * sgn);
+            float el = asinf(fabsf(sy) / sqrtf(sx * sx + sy * sy + sz * sz));
+            gCam.pitch = el * 0.5f < 0.12f ? 0.12f : (el * 0.5f > 0.3f ? 0.3f : el * 0.5f);
+        }
+        gAutoWait = 6;
+        gAutoStage++;
+        break;
+    }
+    case 13:
+        gHourOv = 12.0f;
+        gFree = false;
+        autoFacing();
+        gCam.pitch = 0.1f;
+        gAutoWait = 6;
+        gAutoStage = 14;
+        break;
+    case 14:
+        saveShot("interior");
+        gAutoStage = 20;
+        break;
+    case 20:
         fprintf(stderr, "VIEW3D: auto done, avg frame %.2f ms over %d frames; scene verts %d batches %d walls %d critters %d items %d other %d\n",
             gFrameCount ? gFrameMsSum / gFrameCount : 0.0, gFrameCount, gSceneVerts, gSceneBatches, gSceneObjs[0], gSceneObjs[1], gSceneObjs[2], gSceneObjs[3]);
         fflush(stderr);
         exit(EXIT_SUCCESS);
     }
+}
+
+
+// ---------------------------------------------------------------------------
+// Sky state: everything comes from the live engine clock, the engine's ambient
+// light level and generic map data (roof coverage). No map names, no art lists.
+// ---------------------------------------------------------------------------
+
+struct SkyState {
+    bool interior = false;
+    float hour = 12;
+    float day = 1, night = 0;
+    float zen[3], hor[3], sun[3], moon[3];
+    float tint[3];
+    float fogDens = 0.012f;
+    float ambientNorm = 1;
+};
+
+static float smooth01(float a, float b, float x)
+{
+    float t = (x - a) / (b - a);
+    t = t < 0 ? 0 : (t > 1 ? 1 : t);
+    return t * t * (3 - 2 * t);
+}
+
+static void mix3(float* out, const float* a, const float* b, float t)
+{
+    for (int i = 0; i < 3; i++) out[i] = a[i] + (b[i] - a[i]) * t;
+}
+
+// Interior / underground signal. Fallout has NO explicit indoor/outdoor flag:
+// the map header only carries elevation flags and a darkness value that is 1 on
+// every map, and the ambient light is set by each map's script. So the signal is
+// derived from tile data, content-agnostic:
+//   - roof coverage: share of squares on the elevation carrying a roof tile
+//     (> 0.5 = roofed over; non-roofed squares report the "no roof" frame), or
+//   - floor coverage: share of squares with a real floor tile (< 0.6 = a carved
+//     cave: the rest of the 100x100 grid is void).
+// Measured on F2 maps (floor/roof): temple 0.75/0, city1 0.66/0.02, denbus1
+// 0.81/0.06 (open); arcaves 0.46/0, gstcav1 0.59/0, cave3 0.12/0, gecktunl
+// 0.37/0 (enclosed). Heuristic, documented in docs/view3d-spike.md.
+static bool mapIsRoofedOver(int elevation, float* ratioOut)
+{
+    int gw = tileView3dSquareGridWidth(), gh = tileView3dSquareGridHeight();
+    int total = gw * gh, roofed = 0, floored = 0;
+    for (int sq = 0; sq < total; sq++) {
+        int f = tileView3dGetRoofFrame(elevation, sq);
+        if (f > 1 && f != static_cast<int>(TileFrameId::Last)) roofed++;
+        if (tileView3dGetFloorFrame(elevation, sq) > 1) floored++;
+    }
+    gFloorRatio = total > 0 ? static_cast<float>(floored) / static_cast<float>(total) : 0.0f;
+    float ratio = total > 0 ? static_cast<float>(roofed) / static_cast<float>(total) : 0.0f;
+    if (ratioOut) *ratioOut = ratio;
+    return ratio > 0.5f || gFloorRatio < 0.6f;
+}
+
+static void computeSky(SkyState& k, int elevation)
+{
+    static const float dayZ[3] = { 0.20f, 0.42f, 0.85f }, dayH[3] = { 0.80f, 0.72f, 0.55f }; // hazy wasteland horizon
+    static const float nightZ[3] = { 0.008f, 0.012f, 0.045f }, nightH[3] = { 0.035f, 0.045f, 0.09f };
+    static const float duskZ[3] = { 0.18f, 0.16f, 0.36f }, duskH[3] = { 1.0f, 0.48f, 0.20f };
+
+    int hhmm = gameTimeGetHour();
+    k.hour = static_cast<float>(hhmm / 100) + static_cast<float>(hhmm % 100) / 60.0f;
+    if (gHourOv >= 0) k.hour = gHourOv;
+
+    float ratio = 0;
+    k.interior = mapIsRoofedOver(elevation, &ratio);
+
+    float phi = (k.hour - 6.0f) / 12.0f * static_cast<float>(M_PI); // 0 = sunrise, pi = sunset
+    float sy = sinf(phi);
+    k.day = smooth01(-0.12f, 0.25f, sy);
+    k.night = 1.0f - smooth01(-0.25f, 0.0f, sy);
+    float tw = expf(-sy * sy / 0.03f);
+
+    float sx = -cosf(phi), sz = -0.35f, sh = sy * 0.85f;
+    float l = sqrtf(sx * sx + sh * sh + sz * sz);
+    k.sun[0] = sx / l; k.sun[1] = sh / l; k.sun[2] = sz / l;
+    for (int i = 0; i < 3; i++) k.moon[i] = -k.sun[i];
+
+    float z0[3], h0[3];
+    mix3(z0, nightZ, dayZ, k.day);
+    mix3(h0, nightH, dayH, k.day);
+    mix3(k.zen, z0, duskZ, tw * 0.8f);
+    mix3(k.hor, h0, duskH, tw * 0.8f);
+
+    // Ambient level: the engine's own value, or a synthetic one while the debug
+    // hour override is active (scripts drive the real value in the live game).
+    float amb = static_cast<float>(lightGetAmbientIntensity() - LIGHT_INTENSITY_MIN) / static_cast<float>(LIGHT_INTENSITY_MAX - LIGHT_INTENSITY_MIN);
+    if (gHourOv >= 0) amb = 0.12f + 0.88f * k.day;
+    amb = amb < 0 ? 0 : (amb > 1 ? 1 : amb);
+    k.ambientNorm = amb;
+    float s = 0.28f + 0.72f * amb;
+    if (k.interior) {
+        k.zen[0] = k.hor[0] = 0.012f; k.zen[1] = k.hor[1] = 0.012f; k.zen[2] = k.hor[2] = 0.018f;
+        for (int i = 0; i < 3; i++) k.tint[i] = s;
+        k.fogDens = 0.028f;
+    } else {
+        static const float cool[3] = { 0.72f, 0.82f, 1.12f }, warm[3] = { 1.0f, 1.0f, 1.0f };
+        float c[3];
+        mix3(c, cool, warm, k.day);
+        for (int i = 0; i < 3; i++) k.tint[i] = s * c[i];
+        k.fogDens = 0.012f;
+    }
+    TRACE("sky computed");
+    if (gAuto) {
+        static int last = -2;
+        int key = (k.interior ? 100 : 0) + static_cast<int>(k.hour * 10) + 1000 * static_cast<unsigned char>(gMapHeader.name[0]) + 300000 * static_cast<unsigned char>(gMapHeader.name[3]);
+        if (key != last) {
+            last = key;
+            fprintf(stderr, "VIEW3D: map %s elev %d sky hour %.2f interior %d (roof ratio %.3f floor ratio %.3f) ambient %.2f day %.2f night %.2f | darkness %d flags %x raw-ambient %d\n", gMapHeader.name, elevation, k.hour, k.interior ? 1 : 0, ratio, gFloorRatio, k.ambientNorm, k.day, k.night, gMapHeader.darkness, static_cast<int>(gMapHeader.flags), lightGetAmbientIntensity());
+        }
+    }
+}
+
+static GLint U(GLuint prog, const char* name) { return v3_glGetUniformLocation(prog, name); }
+
+static void drawSky(const SkyState& k)
+{
+    v3_glDisable(GL_DEPTH_TEST);
+    v3_glDisable(GL_CULL_FACE);
+    v3_glUseProgram(gSkyProg);
+    v3_glUniform3f(U(gSkyProg, "uRight"), gRightV[0], gRightV[1], gRightV[2]);
+    v3_glUniform3f(U(gSkyProg, "uUp"), gUpV[0], gUpV[1], gUpV[2]);
+    v3_glUniform3f(U(gSkyProg, "uFwd"), gFwdV[0], gFwdV[1], gFwdV[2]);
+    v3_glUniform1f(U(gSkyProg, "uTanY"), tanf(70.0f * static_cast<float>(M_PI) / 180.0f / 2));
+    v3_glUniform1f(U(gSkyProg, "uAspect"), static_cast<float>(gW) / static_cast<float>(gH));
+    v3_glUniform3f(U(gSkyProg, "uZen"), k.zen[0], k.zen[1], k.zen[2]);
+    v3_glUniform3f(U(gSkyProg, "uHor"), k.hor[0], k.hor[1], k.hor[2]);
+    v3_glUniform3f(U(gSkyProg, "uSunDir"), k.sun[0], k.sun[1], k.sun[2]);
+    v3_glUniform3f(U(gSkyProg, "uMoonDir"), k.moon[0], k.moon[1], k.moon[2]);
+    v3_glUniform1f(U(gSkyProg, "uDay"), k.day);
+    v3_glUniform1f(U(gSkyProg, "uNight"), k.night);
+    v3_glUniform1f(U(gSkyProg, "uInterior"), k.interior ? 1.0f : 0.0f);
+    v3_glBindVertexArray(gSkyVao);
+    v3_glDrawArrays(GL_TRIANGLES, 0, 3);
+    v3_glEnable(GL_DEPTH_TEST);
+    v3_glEnable(GL_CULL_FACE);
 }
 
 void view3dTick()
@@ -931,26 +1303,43 @@ void view3dTick()
     TRACE("autostep");
 
     v3_glViewport(0, 0, gW, gH);
-    v3_glClearColor(0.05f, 0.06f, 0.09f, 1.0f);
+    SkyState sky;
+    computeSky(sky, gDude->elevation);
+    v3_glClearColor(sky.hor[0], sky.hor[1], sky.hor[2], 1.0f);
     v3_glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
-    v3_glEnable(GL_DEPTH_TEST);
     v3_glFrontFace(0x900); // GL_CW: quads are written top-left, top-right, bottom-right
-    v3_glEnable(GL_CULL_FACE);
-    v3_glUseProgram(gProg);
     float mvp[16];
     buildMvp(mvp);
+    drawSky(sky); // first, depth test off
+    v3_glEnable(GL_DEPTH_TEST);
+    v3_glEnable(GL_CULL_FACE);
+    v3_glUseProgram(gProg);
+    v3_glUniform3f(U(gProg, "uCam"), gCam.x, gCam.y, gCam.z);
+    v3_glUniform3f(U(gProg, "uFogCol"), sky.hor[0], sky.hor[1], sky.hor[2]);
+    v3_glUniform1f(U(gProg, "uFogDens"), sky.fogDens);
+    v3_glUniform3f(U(gProg, "uTint"), sky.tint[0], sky.tint[1], sky.tint[2]);
     v3_glUniformMatrix4fv(gUMvp, 1, 0, mvp);
     v3_glBindVertexArray(gVao);
     v3_glBindBuffer(GL_ARRAY_BUFFER, gVbo);
 
     TRACE("pre-draw");
     int verts = 0;
-    for (auto& kv : batches) {
-        v3_glBindTexture(GL_TEXTURE_2D, kv.first);
-        v3_glBufferData(GL_ARRAY_BUFFER, static_cast<GLsizeiptr>(kv.second.size() * sizeof(Vertex)), kv.second.data(), GL_STREAM_DRAW);
-        v3_glDrawArrays(GL_TRIANGLES, 0, static_cast<GLsizei>(kv.second.size()));
-        verts += static_cast<int>(kv.second.size());
+    for (int pass = 0; pass < 2; pass++) {
+        if (pass == 1) {
+            v3_glEnable(GL_BLEND);
+            v3_glBlendFunc(0x302, 0x303); // SRC_ALPHA, ONE_MINUS_SRC_ALPHA
+            v3_glDepthMask(0);
+        }
+        for (auto& kv : batches) {
+            if ((gTranslucent.count(kv.first) != 0) != (pass == 1)) continue;
+            v3_glBindTexture(GL_TEXTURE_2D, kv.first);
+            v3_glBufferData(GL_ARRAY_BUFFER, static_cast<GLsizeiptr>(kv.second.size() * sizeof(Vertex)), kv.second.data(), GL_STREAM_DRAW);
+            v3_glDrawArrays(GL_TRIANGLES, 0, static_cast<GLsizei>(kv.second.size()));
+            verts += static_cast<int>(kv.second.size());
+        }
     }
+    v3_glDepthMask(1);
+    v3_glDisable(GL_BLEND);
     TRACE("drawn");
     gSceneVerts = verts;
     gSceneBatches = static_cast<int>(batches.size());
@@ -1012,6 +1401,12 @@ bool view3dHandleEvent(SDL_Event* e)
                     }
                 } else if (sc == SDL_SCANCODE_R) {
                     gRoofs = !gRoofs;
+                } else if (sc == SDL_SCANCODE_H) {
+                    // Debug: cycle the sky hour (live clock -> 6 -> 12 -> 17.7 -> 21 -> 1 -> live).
+                    static const float hours[] = { 6.0f, 12.0f, 17.7f, 21.0f, 1.0f, -1.0f };
+                    static int hi = 0;
+                    gHourOv = hours[hi];
+                    hi = (hi + 1) % 6;
                 } else if (sc == SDL_SCANCODE_ESCAPE) {
                     closeWindow();
                 }

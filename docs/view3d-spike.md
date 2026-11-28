@@ -58,3 +58,6 @@ specifics are baked in.
 ## Not done / next
 
 See SPIKE-REPORT.md.
+
+## Sky, fog, interior (follow-up)
+Procedural sky from `gameTimeGetHour()` + `lightGetAmbientIntensity()`; key H cycles the debug hour. No sky when the map is roofed over (roof coverage > 0.5) or mostly void floor (< 0.6): black with dark fog. Walls are oriented slabs (axis from wall neighbours); art under 4x4 px (invisible blockers) is skipped; Invalid floor tiles are holes; stippled sprites get dither-hole fill and haze overlays are drawn translucent. See SPIKE-REPORT.md.
