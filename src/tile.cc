@@ -2238,3 +2238,30 @@ int _tile_scroll_to(int tile, int flags)
 }
 
 } // namespace fallout
+
+#ifdef F2_VIEW3D
+namespace fallout {
+int tileView3dSquareGridWidth() { return gSquareGridWidth; }
+int tileView3dSquareGridHeight() { return gSquareGridHeight; }
+
+int tileView3dGetFloorFrame(int elevation, int squareTile)
+{
+    if (gTileSquares == nullptr || squareTile < 0 || squareTile >= gSquareGridSize) return -1;
+    const FloorTileFrmId fid = FloorTileFrmId(gTileSquares[elevation]->tileFid[squareTile]);
+    if ((fid.flags() & TileFlags::TemporarilyHidden) != TileFlags::None) return -1;
+    TileFrameId frameId = fid.frameId<TileFrameId>();
+    if (frameId == TileFrameId::Invalid) frameId = TileFrameId::Last;
+    return static_cast<int>(frameId);
+}
+
+int tileView3dGetRoofFrame(int elevation, int squareTile)
+{
+    if (gTileSquares == nullptr || squareTile < 0 || squareTile >= gSquareGridSize) return -1;
+    const RoofTileFrmId fid = RoofTileFrmId(gTileSquares[elevation]->tileFid[squareTile]);
+    TileFrameId frameId = fid.frameId<TileFrameId>();
+    if (frameId == TileFrameId::Invalid) frameId = TileFrameId::Last;
+    if (frameId == TileFrameId::Grid) return -1;
+    return static_cast<int>(frameId);
+}
+} // namespace fallout
+#endif

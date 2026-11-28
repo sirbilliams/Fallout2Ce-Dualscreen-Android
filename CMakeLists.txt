@@ -39,6 +39,9 @@ option(FALLOUT_AUDIO_OGG "Enable OGG decoding with stb_vorbis when available" ON
 # decide (the release).
 option(FALLOUT_DIAGNOSTICS "Touch-only build: touch recorder and game journal always on" ON)
 
+# Spike: read-only second window with a 3D view of the live map (src/view3d.cc).
+option(F2_VIEW3D "Build the experimental 3D view window (desktop only)" OFF)
+
 set(FALLOUT_STB_VORBIS_DIR "" CACHE PATH "Directory containing stb_vorbis.c")
 
 if(ANDROID)
@@ -449,6 +452,11 @@ target_sources(${EXECUTABLE_NAME} PUBLIC
 target_sources(${EXECUTABLE_NAME} PUBLIC ${FALLOUT_PLATFORM_SOURCES})
 
 target_include_directories(${EXECUTABLE_NAME} PUBLIC "third_party/lodepng")
+
+if(F2_VIEW3D)
+    target_sources(${EXECUTABLE_NAME} PRIVATE "src/view3d.cc" "src/view3d.h")
+    target_compile_definitions(${EXECUTABLE_NAME} PRIVATE F2_VIEW3D=1)
+endif()
 target_include_directories(${EXECUTABLE_NAME} PRIVATE "third_party/stb")
 
 set(FALLOUT_HAVE_STB_VORBIS OFF)

@@ -50,6 +50,14 @@ int tileSetCenter(int tile, int flags);
 void tile_toggle_roof(bool refresh);
 int tileRoofIsVisible();
 int tileToScreenXY(int tile, int* x, int* y);
+#ifdef F2_VIEW3D
+// 3D view spike (src/view3d.cc): read-only access to the square grid.
+int tileView3dSquareGridWidth();
+int tileView3dSquareGridHeight();
+// frameId is TileFrameId as int; -1 when the square has no tile of that kind.
+int tileView3dGetFloorFrame(int elevation, int squareTile);
+int tileView3dGetRoofFrame(int elevation, int squareTile);
+#endif
 int tileFromScreenXY(int x, int y, bool ignoreBounds = false);
 int squareTileFromTile(int tile);
 int tileDistanceBetween(int tile1, int tile2);

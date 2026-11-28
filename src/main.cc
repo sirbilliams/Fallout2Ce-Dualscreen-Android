@@ -43,6 +43,9 @@
 #include "svga.h"
 #include "text_font.h"
 #include "window.h"
+#ifdef F2_VIEW3D
+#include "view3d.h"
+#endif
 #include "window_manager.h"
 #include "window_manager_private.h"
 #include "word_wrap.h"
@@ -526,6 +529,9 @@ static void mainLoop()
 
         renderFpsCounter();
         renderPresent();
+#ifdef F2_VIEW3D
+        view3dTick();
+#endif
         sharedFpsLimiter.throttle();
     }
 

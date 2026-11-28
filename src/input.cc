@@ -18,6 +18,9 @@
 #include "game_commands.h"
 #include "gamepad.h"
 #include "kb.h"
+#ifdef F2_VIEW3D
+#include "view3d.h"
+#endif
 #include "loadsave.h"
 #include "memory.h"
 #include "mouse.h"
@@ -1148,6 +1151,12 @@ void _GNW95_process_message()
         if (gamepadHandleEvent(&e)) {
             continue;
         }
+
+#ifdef F2_VIEW3D
+        if (view3dHandleEvent(&e)) {
+            continue;
+        }
+#endif
 
         switch (e.type) {
         case SDL_MOUSEMOTION:
