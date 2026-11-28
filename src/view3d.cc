@@ -1918,7 +1918,9 @@ void view3dTick()
 bool view3dHandleEvent(SDL_Event* e)
 {
     // F11 (either window) opens and closes the 3D view.
-    if (e->type == SDL_KEYDOWN && e->key.keysym.scancode == SDL_SCANCODE_F11) {
+    // ` (backtick) too: some desktops and keyboards never pass F11 on.
+    if (e->type == SDL_KEYDOWN && (e->key.keysym.scancode == SDL_SCANCODE_F11 || e->key.keysym.scancode == SDL_SCANCODE_GRAVE)) {
+        debugPrint("VIEW3D: toggle key %d\n", e->key.keysym.scancode);
         if (!e->key.repeat) toggleWindow();
         return true;
     }
