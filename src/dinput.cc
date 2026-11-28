@@ -75,6 +75,13 @@ bool mouseDeviceInitMode()
         return false;
     }
 
+    // CE: A desktop build with the mobile UI hides the game's own cursor on
+    // its screens; show the system one so a mouse can aim (a click moved
+    // while unseen reads as a swipe there).
+    if (settings.touch.mobile_ui) {
+        SDL_ShowCursor(SDL_ENABLE);
+    }
+
     mouseRelativeMode = false;
     mouseDeviceRefreshWindowMapping();
     return true;
