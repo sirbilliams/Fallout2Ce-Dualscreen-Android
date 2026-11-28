@@ -181,6 +181,8 @@ static GLint gUMvp = -1;
 static GLuint gSkyProg = 0, gSkyVao = 0;
 static float gFwdV[3], gRightV[3], gUpV[3];
 static float gFloorRatio = 0;
+static int gElevCount = 0;
+static int gBlockedDirs = 0;
 static float gHourOv = -1.0f; // debug hour override (hours, 0..24), <0 = live game clock
 static std::unordered_map<uint64_t, Tex> gTex;
 static Cam gCam;
@@ -541,6 +543,24 @@ static void buildScene(Batches& batches)
             FrmId f(obj);
             const Tex* t = textureFor(frmKey(f, obj->frame, 0), f, obj->frame, ROTATION_NE);
             if (t != nullptr && t->w >= 4 && t->h >= 4) wallTiles.insert(obj->tile); // 1x1 art = invisible blocker
+        }
+    }
+
+    // Enclosure: from the dude, walk 6 hex directions up to 40 hexes; a direction is
+    // blocked by the first visible wall slab (or one touching it). Used by the
+    // interior signal (a vault or cave room is walled in on (nearly) all sides).
+    gBlockedDirs = 0;
+    if (gDude != nullptr && gDude->tile != -1) {
+        for (int r = 0; r < 6; r++) {
+            for (int step = 1; step <= 40; step++) {
+                int t = tileGetTileInDirection(gDude->tile, static_cast<Rotation>(r), step);
+                if (t == -1) break;
+                int t2 = tileGetTileInDirection(t, static_cast<Rotation>((r + 1) % 6), 1);
+                if (wallTiles.count(t) != 0 || (t2 != -1 && wallTiles.count(t2) != 0)) {
+                    gBlockedDirs++;
+                    break;
+                }
+            }
         }
     }
 
@@ -1141,17 +1161,18 @@ static void mix3(float* out, const float* a, const float* b, float t)
     for (int i = 0; i < 3; i++) out[i] = a[i] + (b[i] - a[i]) * t;
 }
 
-// Interior / underground signal. Fallout has NO explicit indoor/outdoor flag:
-// the map header only carries elevation flags and a darkness value that is 1 on
-// every map, and the ambient light is set by each map's script. So the signal is
-// derived from tile data, content-agnostic:
-//   - roof coverage: share of squares on the elevation carrying a roof tile
-//     (> 0.5 = roofed over; non-roofed squares report the "no roof" frame), or
-//   - floor coverage: share of squares with a real floor tile (< 0.6 = a carved
-//     cave: the rest of the 100x100 grid is void).
-// Measured on F2 maps (floor/roof): temple 0.75/0, city1 0.66/0.02, denbus1
-// 0.81/0.06 (open); arcaves 0.46/0, gstcav1 0.59/0, cave3 0.12/0, gecktunl
-// 0.37/0 (enclosed). Heuristic, documented in docs/view3d-spike.md.
+// Interior / underground signal. Fallout has NO explicit indoor/outdoor flag
+// (darkness is 1 on every map, ambient light is set by each map's script), so
+// the signal is derived from generic data. No sky if ANY of:
+//   - roof coverage > 0.5 (share of squares carrying a roof tile),
+//   - floor coverage < 0.6 (carved cave: the rest of the grid is void),
+//   - the dude is above/below elevation 0, or walled in: visible wall slabs
+//     block all 6 hex directions from the dude within 40 hexes (dead-end
+//     rooms and caves), or the map uses all 3 elevations (vault/bunker
+//     complexes; measured: Vault 13 = 3, every open town = 1 or 2),
+//   - the engine's ambient light is dim while the game clock says full day
+//     (the map script holds the light down: cave/vault entrances).
+// Measured values are logged in SPIKE-REPORT.md (F2 and Fallout Et Tu maps).
 static bool mapIsRoofedOver(int elevation, float* ratioOut)
 {
     int gw = tileView3dSquareGridWidth(), gh = tileView3dSquareGridHeight();
@@ -1164,7 +1185,16 @@ static bool mapIsRoofedOver(int elevation, float* ratioOut)
     gFloorRatio = total > 0 ? static_cast<float>(floored) / static_cast<float>(total) : 0.0f;
     float ratio = total > 0 ? static_cast<float>(roofed) / static_cast<float>(total) : 0.0f;
     if (ratioOut) *ratioOut = ratio;
-    return ratio > 0.5f || gFloorRatio < 0.6f;
+    int elevCount = 0;
+    if ((gMapHeader.flags & MAP_HEADER_ELEVATION_0) == 0) elevCount++;
+    if ((gMapHeader.flags & MAP_HEADER_ELEVATION_1) == 0) elevCount++;
+    if ((gMapHeader.flags & MAP_HEADER_ELEVATION_2) == 0) elevCount++;
+    int hhmm = gameTimeGetHour();
+    float rh = static_cast<float>(hhmm / 100) + static_cast<float>(hhmm % 100) / 60.0f;
+    float realDay = smooth01(-0.12f, 0.25f, sinf((rh - 6.0f) / 12.0f * static_cast<float>(M_PI)));
+    float rawAmb = static_cast<float>(lightGetAmbientIntensity() - LIGHT_INTENSITY_MIN) / static_cast<float>(LIGHT_INTENSITY_MAX - LIGHT_INTENSITY_MIN);
+    gElevCount = elevCount;
+    return ratio > 0.5f || gFloorRatio < 0.6f || elevation > 0 || gBlockedDirs >= 6 || elevCount >= 3 || (realDay > 0.9f && rawAmb < 0.7f);
 }
 
 static void computeSky(SkyState& k, int elevation)
@@ -1221,7 +1251,7 @@ static void computeSky(SkyState& k, int elevation)
         int key = (k.interior ? 100 : 0) + static_cast<int>(k.hour * 10) + 1000 * static_cast<unsigned char>(gMapHeader.name[0]) + 300000 * static_cast<unsigned char>(gMapHeader.name[3]);
         if (key != last) {
             last = key;
-            fprintf(stderr, "VIEW3D: map %s elev %d sky hour %.2f interior %d (roof ratio %.3f floor ratio %.3f) ambient %.2f day %.2f night %.2f | darkness %d flags %x raw-ambient %d\n", gMapHeader.name, elevation, k.hour, k.interior ? 1 : 0, ratio, gFloorRatio, k.ambientNorm, k.day, k.night, gMapHeader.darkness, static_cast<int>(gMapHeader.flags), lightGetAmbientIntensity());
+            fprintf(stderr, "VIEW3D: map %s elev %d sky hour %.2f interior %d (roof ratio %.3f floor ratio %.3f) ambient %.2f day %.2f night %.2f | darkness %d flags %x raw-ambient %d elevs %d blocked-dirs %d\n", gMapHeader.name, elevation, k.hour, k.interior ? 1 : 0, ratio, gFloorRatio, k.ambientNorm, k.day, k.night, gMapHeader.darkness, static_cast<int>(gMapHeader.flags), lightGetAmbientIntensity(), gElevCount, gBlockedDirs);
         }
     }
 }
