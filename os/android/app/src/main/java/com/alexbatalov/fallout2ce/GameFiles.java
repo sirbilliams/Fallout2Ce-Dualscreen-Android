@@ -39,9 +39,27 @@ final class GameFiles {
     // The game's files (replaced and removed by "Replace game"): all but the
     // saves, the app's own (ce.dat, logs, the import's own files) and
     // screenshots. [path]: from the game's folder, "/" between folders.
+    // Player-owned and picker-managed trees do not belong to the base game import.
+    static boolean isManagedFile(String path) {
+        String lower = path.toLowerCase(Locale.ROOT);
+        int slash = lower.indexOf('/');
+        String root = slash < 0 ? lower : lower.substring(0, slash);
+        switch (root) {
+        case "profiles":
+        case "modstore":
+        case "games":
+        case "base":
+        case "mod-downloads":
+        case "picker-preview":
+            return true;
+        default:
+            return false;
+        }
+    }
+
     static boolean isGameFile(String path) {
         String lower = path.toLowerCase(Locale.ROOT);
-        if (lower.startsWith("data/savegame/") || lower.equals("ce.dat") || lower.startsWith("ce.dat/") || lower.startsWith(".import")) {
+        if (isManagedFile(lower) || lower.startsWith("data/savegame/") || lower.equals("ce.dat") || lower.startsWith("ce.dat/") || lower.startsWith(".import")) {
             return false;
         }
         if (lower.indexOf('/') == -1) {
@@ -374,6 +392,10 @@ final class GameFiles {
             for (String line : journal.split("\n")) {
                 String[] parts = line.split("\t");
                 if (parts.length == 3 && parts[0].equals("M")) {
+                    // Older builds may have journaled changes to player-owned data.
+                    if (isManagedFile(parts[1]) || isManagedFile(parts[2])) {
+                        continue;
+                    }
                     File from = new File(staging, parts[1]);
                     File to = GameImport.targetFile(target, parts[2]);
                     if (!from.isFile()) {
@@ -392,6 +414,9 @@ final class GameFiles {
                         }
                     }
                 } else if (parts.length == 2 && parts[0].equals("D")) {
+                    if (isManagedFile(parts[1])) {
+                        continue;
+                    }
                     File file = GameImport.targetFile(target, parts[1]);
                     //noinspection ResultOfMethodCallIgnored
                     file.delete();

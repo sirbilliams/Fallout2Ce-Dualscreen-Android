@@ -11,6 +11,7 @@ on:
       - main
     tags:
       - 'v*'
+      - 'picker-preview-1'
   pull_request:
     types:
       - opened
@@ -108,6 +109,29 @@ jobs:
           "$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)/apksigner" verify --verbose out/Fallout2-Dualscreen.apk
           ls -la out
 
+      - name: Verify Game Picker upgrade
+        if: github.ref == 'refs/tags/picker-preview-1'
+        run: |
+          set -euo pipefail
+          test "$SIGNING" = stable
+          ./os/android/gradlew -p os/android --no-daemon :app:testPhoneUnitTest
+          tools=$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)
+          apk=out/Fallout2-Dualscreen.apk
+          cert=$("$tools/apksigner" verify --print-certs "$apk" | awk -F ': ' '/certificate SHA-256 digest:/ {print $2}')
+          test "$cert" = dee8ed32ae35757e6217d274fe654d36f1426d0970f6b9abb0fc4438e94b082b
+          pkg=$("$tools/aapt" dump badging "$apk" | sed -n '1p')
+          [[ "$pkg" == *"name='io.github.sirbilliams.fallout2ce.dualscreen.debug'"* ]]
+          code=$(sed -n "s/.*versionCode='\([0-9]*\)'.*/\1/p" <<< "$pkg")
+          test "$code" -gt 1030004068
+          python3 - <<'PYCODE'
+          import zipfile
+          with zipfile.ZipFile('out/Fallout2-Dualscreen.apk') as apk:
+              dex = b''.join(apk.read(name) for name in apk.namelist() if name.startswith('classes') and name.endswith('.dex'))
+              native = apk.read('lib/arm64-v8a/libfallout2-ce.so')
+              assert b'GameInstall' in dex
+              assert b'Picker:' in native and b'Fallout: Yesterday' in native
+          PYCODE
+
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
@@ -139,6 +163,15 @@ jobs:
           gh release create latest out/Fallout2-Dualscreen.apk out/Fallout2-Dualscreen.apk.sha256 --prerelease --target "$GITHUB_SHA" \
             --title "Latest build ($(date -u +%Y-%m-%d) ${GITHUB_SHA::7})" \
             --notes-file notes.md
+
+      - name: Publish Game Picker preview
+        if: github.ref == 'refs/tags/picker-preview-1'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create picker-preview-1 out/Fallout2-Dualscreen.apk out/Fallout2-Dualscreen.apk.sha256 \
+            --verify-tag --prerelease --latest=false --title "Fallout 2 Dualscreen: Game Picker Preview 1" \
+            --notes-file docs/release-notes/picker-preview-1.md
 
       - name: Publish the release for a version tag
         if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
