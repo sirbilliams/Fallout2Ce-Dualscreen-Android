@@ -17,7 +17,7 @@ This is a fan project, not affiliated with or endorsed by Bethesda Softworks, Ze
 
 ## Screenshots
 
-These are the earlier gameplay captures, showing how the top and bottom screens work together.
+See the new [Mod Organizer](#mod-organizer) and [Game Picker](#game-picker-and-community-expansions) captures below. These earlier gameplay shots show how the top and bottom screens work together.
 
 <p><img src="docs/screenshots/v2-exploring-klamath.jpg" alt="Exploring Klamath on both screens (2.0)" width="49%"> <img src="docs/screenshots/v2-inventory.jpg" alt="Inventory on the bottom screen (2.0)" width="49%"></p>
 
@@ -42,6 +42,11 @@ Open **MODS** from the main menu. Add a mod from a ZIP, toggle it on or off, and
 
 A **named profile** remembers its own mod list, load order, INI settings, and saves. Keep a separate run for a different mod setup and return to **Vanilla** for your existing base-game setup. Leaving the organizer restarts the game at the main menu so the changes take effect.
 
+<p><img src="docs/screenshots/stable-main-menu.png" alt="Fallout 2 main menu with the Mods button" width="49%"> <img src="docs/screenshots/stable-mod-list.png" alt="Mods panel with one enabled and one disabled mod, order controls, and Add from zip" width="49%"></p>
+<p><img src="docs/screenshots/stable-profiles.png" alt="Choose a profile or use New, Rename, and Delete" width="49%"> <img src="docs/screenshots/stable-new-profile.png" alt="Profile name entry dialog" width="49%"></p>
+
+*Screens captured from the stable v2.1.0 interface in a desktop test run, using demo mods and profiles.*
+
 The built-in save ZIP covers the default save folder only. Back up named profiles and the shared mod store separately before moving devices or uninstalling. If you still have v2.1.0, avoid **Replace game** when you use named profiles.
 
 ## Game Picker and community expansions
@@ -49,6 +54,17 @@ The built-in save ZIP covers the default save folder only. Back up named profile
 The **Game Picker** is the front door in the development builds. Swipe through the game cards to choose the base game or browse fan-made campaigns and overhauls. On supported builds, **Intro** (X on a controller) takes you back to the picker. In the installer test build, supported entries can be set up separately instead of replacing your main Fallout 2 game. Once the required files are in place, the picker offers **Play**.
 
 **Choose the right build:** the [stable APK](https://github.com/sirbilliams/Fallout2Ce-Dualscreen-Android/releases/latest) is for Fallout 2 and compatible mods such as RPU. The [public picker preview](https://github.com/sirbilliams/Fallout2Ce-Dualscreen-Android/releases/tag/latest) shows all eight cards but only plays Fallout 2. Expansion installers are in a [separate experimental build](https://github.com/sirbilliams/Fallout2Ce-Dualscreen-Android/actions/runs/43576830587), not in the stable APK. Full playthroughs of the conversions have not been verified.
+
+<p><img src="docs/screenshots/picker-preview-ettu.png" alt="Et Tu game card asking for Fallout 1 files" width="32%"> <img src="docs/screenshots/picker-preview-sonora.png" alt="Sonora game card with language information and Install button" width="32%"> <img src="docs/screenshots/picker-preview-yesterday.png" alt="Yesterday game card with Install button" width="32%"></p>
+
+*Bottom-screen captures from the [picker-step2 development preview](https://github.com/sirbilliams/Fallout2Ce-Dualscreen-Android/tree/99530cb7d452e2d222532e49e9b32bcf1a8ae96b), on a simulated dual-screen display. These show the menu before installation, not gameplay.*
+
+<details>
+<summary>More Game Picker cards</summary>
+
+<p><img src="docs/screenshots/picker-preview-resurrection.png" alt="Resurrection card with an experimental Install button" width="49%"> <img src="docs/screenshots/picker-preview-megamod.png" alt="Megamod card linking to its project page" width="49%"></p>
+
+</details>
 
 | Game or conversion | Support |
 | --- | --- |
