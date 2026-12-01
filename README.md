@@ -42,7 +42,7 @@ Open **MODS** from the main menu. Add a mod from a ZIP, toggle it on or off, and
 
 A **named profile** remembers its own mod list, load order, INI settings, and saves. Keep a separate run for a different mod setup and return to **Vanilla** for your existing base-game setup. Leaving the organizer restarts the game at the main menu so the changes take effect.
 
-<p><img src="docs/screenshots/stable-main-menu.png" alt="Fallout 2 main menu with the Mods button" width="49%"> <img src="docs/screenshots/stable-mod-list.png" alt="Mods panel with one enabled and one disabled mod, order controls, and Add from zip" width="49%"></p>
+<p><img src="docs/screenshots/stable-main-menu.png" alt="Fallout 2 main menu with the Mods button" width="49%"> <img src="docs/screenshots/stable-mod-list.png" alt="Mods panel with enabled and disabled demo mods, order controls, and Add from zip" width="49%"></p>
 <p><img src="docs/screenshots/stable-profiles.png" alt="Choose a profile or use New, Rename, and Delete" width="49%"> <img src="docs/screenshots/stable-new-profile.png" alt="Profile name entry dialog" width="49%"></p>
 
 *Screens captured from the stable v2.1.0 interface in a desktop test run, using demo mods and profiles.*
@@ -60,9 +60,12 @@ The **Game Picker** is the front door in the development builds. Swipe through t
 *Bottom-screen captures from the [picker-step2 development preview](https://github.com/sirbilliams/Fallout2Ce-Dualscreen-Android/tree/99530cb7d452e2d222532e49e9b32bcf1a8ae96b), on a simulated dual-screen display. These show the menu before installation, not gameplay.*
 
 <details>
-<summary>More Game Picker cards</summary>
+<summary>See all eight cards in the public picker preview</summary>
 
-<p><img src="docs/screenshots/picker-preview-resurrection.png" alt="Resurrection card with an experimental Install button" width="49%"> <img src="docs/screenshots/picker-preview-megamod.png" alt="Megamod card linking to its project page" width="49%"></p>
+These are the simulated bottom screens from the public catalog preview at [2a4339a](https://github.com/sirbilliams/Fallout2Ce-Dualscreen-Android/tree/2a4339ab82a017582ba691407aaa76096bc7b633), not the separate expansion installer build.
+
+<p><img src="docs/screenshots/picker-catalog-fallout2.png" alt="Fallout 2 card with Play and Mods" width="24%"> <img src="docs/screenshots/picker-catalog-ettu.png" alt="Fallout 1 Et Tu card" width="24%"> <img src="docs/screenshots/picker-catalog-sonora.png" alt="Fallout Sonora card" width="24%"> <img src="docs/screenshots/picker-catalog-resurrection.png" alt="Fallout 1.5 Resurrection card" width="24%"></p>
+<p><img src="docs/screenshots/picker-catalog-nevada.png" alt="Fallout Nevada card linking to its project page" width="24%"> <img src="docs/screenshots/picker-catalog-olympus.png" alt="Olympus 2207 card linking to its project page" width="24%"> <img src="docs/screenshots/picker-catalog-megamod.png" alt="Fallout 2 Megamod card" width="24%"> <img src="docs/screenshots/picker-catalog-yesterday.png" alt="Fallout Yesterday card" width="24%"></p>
 
 </details>
 
