@@ -262,6 +262,80 @@ public class GameFilesTest {
     }
 
     @Test
+    public void fullReplacementKeepsMissingProfileFiles() throws IOException {
+        installGame();
+        write("profiles/Scout/SAVEGAME/SLOT02/SAVE.DAT", "PROFILE SAVE");
+        write("profiles/Scout/ddraw.ini", "PROFILE CONFIG");
+        write("profiles/Scout/mods.txt", "PROFILE MOD ORDER");
+        write("modstore/shared/mod.dat", "INSTALLED MOD");
+        install(new MemorySource().put("master.dat", "NEW MASTER").put("critter.dat", "CRITTER"), false, false);
+
+        assertEquals("NEW MASTER", read("master.dat"));
+        assertFalse(exists("mods/old_mod.dat"));
+        assertEquals("SAVE", read("data/SAVEGAME/SLOT01/SAVE.DAT"));
+        assertEquals("PROFILE SAVE", read("profiles/Scout/SAVEGAME/SLOT02/SAVE.DAT"));
+        assertEquals("PROFILE CONFIG", read("profiles/Scout/ddraw.ini"));
+        assertEquals("PROFILE MOD ORDER", read("profiles/Scout/mods.txt"));
+        assertEquals("INSTALLED MOD", read("modstore/shared/mod.dat"));
+    }
+
+    @Test
+    public void modsReplacementRejectsIncomingProfileAndModStoreCollisions() throws IOException {
+        installGame();
+        write("profiles/Scout/SAVEGAME/SLOT02/SAVE.DAT", "PROFILE SAVE");
+        write("modstore/shared/mod.dat", "INSTALLED MOD");
+        MemorySource source = new MemorySource()
+            .put("mods/rpu.dat", "UPDATED MOD")
+            .put("PROFILES/Scout/SAVEGAME/SLOT02/SAVE.DAT", "FOREIGN SAVE")
+            .put("ModStore/shared/mod.dat", "FOREIGN MOD")
+            .put("profiles/Other/ddraw.ini", "FOREIGN PROFILE");
+        GameImport.Found found = GameImport.find(source, true);
+        GameFiles.Plan plan = GameImport.plan(found, game, false);
+        assertEquals(Arrays.asList("mods/rpu.dat"), plan.paths);
+        assertFalse(plan.removed.contains("profiles/Scout/SAVEGAME/SLOT02/SAVE.DAT"));
+        assertFalse(plan.removed.contains("modstore/shared/mod.dat"));
+        GameImport.install(source, found, plan, false, game, NO_PROGRESS);
+
+        assertEquals("UPDATED MOD", read("mods/rpu.dat"));
+        assertEquals("PROFILE SAVE", read("profiles/Scout/SAVEGAME/SLOT02/SAVE.DAT"));
+        assertEquals("INSTALLED MOD", read("modstore/shared/mod.dat"));
+        assertFalse(exists("profiles/Other"));
+    }
+
+    @Test
+    public void firstImportKeepsBaseSavesButDoesNotImportForeignModOrganizerData() throws IOException {
+        game = new File(temporary.getRoot(), "game");
+        install(new MemorySource()
+            .put("master.dat", "MASTER")
+            .put("critter.dat", "CRITTER")
+            .put("data/SAVEGAME/SLOT01/SAVE.DAT", "BASE SAVE")
+            .put("profiles/Foreign/SAVEGAME/SLOT02/SAVE.DAT", "FOREIGN SAVE")
+            .put("modstore/foreign/mod.dat", "FOREIGN MOD"), false, true);
+
+        assertEquals("BASE SAVE", read("data/SAVEGAME/SLOT01/SAVE.DAT"));
+        assertFalse(exists("profiles"));
+        assertFalse(exists("modstore"));
+    }
+
+    @Test
+    public void legacyJournalCannotOverwriteOrDeleteModOrganizerData() throws IOException {
+        installGame();
+        write("profiles/Scout/SAVEGAME/SLOT02/SAVE.DAT", "PROFILE SAVE");
+        write("modstore/shared/mod.dat", "INSTALLED MOD");
+        write(GameFiles.STAGING + "/PROFILES/Scout/SAVEGAME/SLOT02/SAVE.DAT", "FOREIGN SAVE");
+        write(GameFiles.JOURNAL, "M\tPROFILES/Scout/SAVEGAME/SLOT02/SAVE.DAT\tprofiles/Scout/SAVEGAME/SLOT02/SAVE.DAT\n"
+            + "D\tmodstore/shared/mod.dat\nD\tmods/old_mod.dat\n");
+
+        GameFiles.finish(game);
+
+        assertEquals("PROFILE SAVE", read("profiles/Scout/SAVEGAME/SLOT02/SAVE.DAT"));
+        assertEquals("INSTALLED MOD", read("modstore/shared/mod.dat"));
+        assertFalse(exists("mods/old_mod.dat"));
+        assertFalse(exists(GameFiles.JOURNAL));
+        assertFalse(exists(GameFiles.STAGING));
+    }
+
+    @Test
     public void sameSizeDifferentDataIsWritten() throws IOException {
         installGame();
         long rpuTime = new File(game, "mods/rpu.dat").lastModified();

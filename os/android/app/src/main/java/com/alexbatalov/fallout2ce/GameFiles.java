@@ -39,9 +39,16 @@ final class GameFiles {
     // The game's files (replaced and removed by "Replace game"): all but the
     // saves, the app's own (ce.dat, logs, the import's own files) and
     // screenshots. [path]: from the game's folder, "/" between folders.
+    // Mod Organizer data belongs to this installation, never to a game import.
+    static boolean isModOrganizerFile(String path) {
+        String lower = path.toLowerCase(Locale.ROOT);
+        return lower.equals("profiles") || lower.startsWith("profiles/")
+            || lower.equals("modstore") || lower.startsWith("modstore/");
+    }
+
     static boolean isGameFile(String path) {
         String lower = path.toLowerCase(Locale.ROOT);
-        if (lower.startsWith("data/savegame/") || lower.equals("ce.dat") || lower.startsWith("ce.dat/") || lower.startsWith(".import")) {
+        if (isModOrganizerFile(lower) || lower.startsWith("data/savegame/") || lower.equals("ce.dat") || lower.startsWith("ce.dat/") || lower.startsWith(".import")) {
             return false;
         }
         if (lower.indexOf('/') == -1) {
@@ -374,6 +381,10 @@ final class GameFiles {
             for (String line : journal.split("\n")) {
                 String[] parts = line.split("\t");
                 if (parts.length == 3 && parts[0].equals("M")) {
+                    // Older builds may have journaled changes to player-owned data.
+                    if (isModOrganizerFile(parts[1]) || isModOrganizerFile(parts[2])) {
+                        continue;
+                    }
                     File from = new File(staging, parts[1]);
                     File to = GameImport.targetFile(target, parts[2]);
                     if (!from.isFile()) {
@@ -392,6 +403,9 @@ final class GameFiles {
                         }
                     }
                 } else if (parts.length == 2 && parts[0].equals("D")) {
+                    if (isModOrganizerFile(parts[1])) {
+                        continue;
+                    }
                     File file = GameImport.targetFile(target, parts[1]);
                     //noinspection ResultOfMethodCallIgnored
                     file.delete();

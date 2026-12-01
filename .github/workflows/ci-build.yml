@@ -105,6 +105,36 @@ jobs:
           "$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)/apksigner" verify --verbose out/Fallout2-Dualscreen.apk
           ls -la out
 
+      - name: Verify v2.1.1 upgrade
+        if: github.ref == 'refs/tags/v2.1.1'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$SIGNING" = stable
+          ./os/android/gradlew -p os/android --no-daemon :app:testPhoneUnitTest
+          old_dir=$(mktemp -d)
+          gh release download v2.1.0 --repo "$GITHUB_REPOSITORY" --pattern Fallout2-Dualscreen.apk --dir "$old_dir"
+          old="$old_dir/Fallout2-Dualscreen.apk"
+          new=out/Fallout2-Dualscreen.apk
+          tools=$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)
+          signer() {
+            "$tools/apksigner" verify --print-certs "$1" | awk -F ': ' '/certificate SHA-256 digest:/ {print $2}' | sort
+          }
+          before=$(signer "$old")
+          after=$(signer "$new")
+          test -n "$before"
+          test "$before" = "$after"
+          old_package=$("$tools/aapt" dump badging "$old" | sed -n '1p')
+          new_package=$("$tools/aapt" dump badging "$new" | sed -n '1p')
+          for info in "$old_package" "$new_package"; do
+            [[ "$info" == *"name='io.github.sirbilliams.fallout2ce.dualscreen.debug'"* ]]
+          done
+          [[ "$new_package" == *"versionName='2.1.1-dual."* ]]
+          old_code=$(sed -n "s/.*versionCode='\([0-9]*\)'.*/\1/p" <<< "$old_package")
+          new_code=$(sed -n "s/.*versionCode='\([0-9]*\)'.*/\1/p" <<< "$new_package")
+          test "$new_code" -gt "$old_code"
+
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
@@ -144,6 +174,10 @@ jobs:
           TAG: ${{ github.ref_name }}
         run: |
           if gh release view "$TAG" > /dev/null 2>&1; then
+            if [ "$TAG" = v2.1.1 ]; then
+              echo "::error::Refusing to replace an existing v2.1.1 release asset."
+              exit 1
+            fi
             gh release upload "$TAG" out/Fallout2-Dualscreen.apk out/Fallout2-Dualscreen.apk.sha256 --clobber
           else
             # Hand-written notes in docs/release-notes/<tag>.md when there are any.

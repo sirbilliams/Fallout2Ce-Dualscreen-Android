@@ -499,7 +499,7 @@ final class GameImport {
         List<Entry> wanted = new ArrayList<>();
         for (Entry entry : found.files) {
             String path = relativePath(found, entry).toLowerCase(Locale.ROOT);
-            if (withSaves || !path.startsWith("data/savegame/")) {
+            if (!GameFiles.isModOrganizerFile(path) && (withSaves || !path.startsWith("data/savegame/"))) {
                 wanted.add(entry);
             }
         }
