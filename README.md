@@ -1,25 +1,30 @@
-# Fallout 2 CE Mobile + Dual Screen (unofficial)
+# Fallout 2 Dualscreen
 
-[Русская версия](README.ru.md)
+[Русская версия](README.ru.md) · [Download stable APK](https://github.com/sirbilliams/Fallout2Ce-Dualscreen-Android/releases/latest) · [Development previews](https://github.com/sirbilliams/Fallout2Ce-Dualscreen-Android/releases) · [Report a bug](https://github.com/sirbilliams/Fallout2Ce-Dualscreen-Android/issues)
 
-A fork of [Fallout 2: Community Engine](https://github.com/fallout2-ce/fallout2-ce) made for Android phones: every screen of the game rebuilt for a touch screen, in landscape, plus a **bottom-screen companion for dual-screen handhelds like the AYN Thor**. **Version 2.1.0** ([download](https://github.com/sirbilliams/Fallout2Ce-Dualscreen-Android/releases/tag/v2.1.0), [release notes](docs/release-notes/v2.1.0.md)).
+An unofficial Android port of [Fallout 2 Community Engine](https://github.com/fallout2-ce/fallout2-ce), built for touch, controllers, and dual-screen handhelds like the AYN Thor. On Thor, the world stays on the top screen while the lower screen handles your live map, inventory, character, Pip-Boy, dialogue choices, and barter. The base game is playable on a single Android screen too.
 
-This is an **unofficial, fan-made, modified version** of Fallout 2 CE. It is not affiliated with or endorsed by Bethesda Softworks, ZeniMax Media or Interplay. Fallout is a trademark of its owners. The app contains **no game data**: you need your own copy of Fallout 2 ([GOG](https://www.gog.com/game/fallout_2), [Steam](https://store.steampowered.com/app/38410), [Epic Games](https://store.epicgames.com/p/fallout-2)).
+**Bring your own Fallout 2 files.** The APK contains the engine and interface, not the game or expansion data. You can use a copy from [GOG](https://www.gog.com/game/fallout_2), [Steam](https://store.steampowered.com/app/38410), or [Epic Games](https://store.epicgames.com/p/fallout-2).
 
-## Status
+## What you can play today
 
-**Status: v2.1.0, fully playable.**
-- The whole game plays on the Fallout 2 CE engine, with a touch UI for every screen.
-- Bottom-screen companion on dual-screen devices: live map, HUD, inventory, character, Pip-Boy, dialogue and barter.
-- Pip-Boy 2000 theme by default (Classic in Settings → Display).
-- Mouse controls: cursor at the finger, a bottom-screen TOUCHPAD, a right-stick cursor.
-- Full controller support, with every button remappable in Settings → Controls.
+- **Fallout 2 on Android:** a landscape touch interface, optional on-screen mouse controls, and remappable physical controller buttons.
+- **Dual-screen companion:** choose how much space the live map, HUD, and navigation get. The default Pip-Boy 2000 theme can be switched to Classic in Settings → Display.
+- **Mod Organizer:** add ZIP mods, change their order and activation, and keep a separate save and mod setup for each named profile.
+- **Restoration Project Updated:** [RPU 2.4.34](https://github.com/BGforgeNet/Fallout2_Restoration_Project) is the documented stable setup. Install it into your legal Fallout 2 copy on a computer, then import that game folder or archive.
+
+This is a fan project, not affiliated with or endorsed by Bethesda Softworks, ZeniMax Media, or Interplay. Fallout is a trademark of its owners.
 
 ## Screenshots
+
+These are the earlier gameplay captures, showing how the top and bottom screens work together.
 
 <p><img src="docs/screenshots/v2-exploring-klamath.jpg" alt="Exploring Klamath on both screens (2.0)" width="49%"> <img src="docs/screenshots/v2-inventory.jpg" alt="Inventory on the bottom screen (2.0)" width="49%"></p>
 
 <p><img src="docs/screenshots/v2-pipboy-quests.jpg" alt="Pip-Boy 2000 quests (2.0)" width="49%"> <img src="docs/screenshots/v2-world-map.jpg" alt="World map travel on the bottom screen (2.0)" width="49%"></p>
+
+<details>
+<summary>More dual-screen gameplay and layout examples</summary>
 
 <p><img src="docs/screenshots/thor-dialogue.jpg" alt="Arroyo Elder dialogue on both screens" width="49%"> <img src="docs/screenshots/thor-barter.jpg" alt="Barter on both screens" width="49%"></p>
 
@@ -28,6 +33,29 @@ This is an **unofficial, fan-made, modified version** of Fallout 2 CE. It is not
 <p><img src="docs/screenshots/live-map-map-first.jpg" alt="Map first layout" width="49%"> <img src="docs/screenshots/live-map-slim.jpg" alt="Live map with slim navigation" width="49%"></p>
 
 <p><img src="docs/screenshots/inventory-slim-actions.jpg" alt="Slim inventory item actions" width="49%"> <img src="docs/screenshots/fallout-theme.jpg" alt="Fallout theme dashboard" width="49%"></p>
+
+</details>
+
+## Mod Organizer
+
+Open **MODS** from the main menu. Add a mod from a ZIP, toggle it on or off, and drag it to change load order. A mod lower in the list wins when two enabled mods replace the same file. The organizer keeps installed mods in a shared store without overwriting the base game.
+
+A **named profile** remembers its own mod list, load order, INI settings, and saves. Keep a separate run for a different mod setup and return to **Vanilla** for your existing base-game setup. Leaving the organizer restarts the game at the main menu so the changes take effect.
+
+The built-in save ZIP covers the default save folder only. Back up named profiles and the shared mod store separately before moving devices or uninstalling. If you still have v2.1.0, avoid **Replace game** when you use named profiles.
+
+## Game Picker and community expansions
+
+The **Game Picker** is the front door in the development builds. Swipe through the game cards to choose the base game or browse fan-made campaigns and overhauls. On supported builds, **Intro** (X on a controller) takes you back to the picker. In the installer test build, supported entries can be set up separately instead of replacing your main Fallout 2 game. Once the required files are in place, the picker offers **Play**.
+
+**Choose the right build:** the [stable APK](https://github.com/sirbilliams/Fallout2Ce-Dualscreen-Android/releases/latest) is for Fallout 2 and compatible mods such as RPU. The [public picker preview](https://github.com/sirbilliams/Fallout2Ce-Dualscreen-Android/releases/tag/latest) shows all eight cards but only plays Fallout 2. Expansion installers are in a [separate experimental build](https://github.com/sirbilliams/Fallout2Ce-Dualscreen-Android/actions/runs/43576830587), not in the stable APK. Full playthroughs of the conversions have not been verified.
+
+| Game or conversion | Support |
+| --- | --- |
+| **Fallout 2 / Restoration Project Updated** | Base game and documented RPU setup on stable. |
+| **[Fallout 1 (Et Tu)](https://github.com/rotators/Fo1in2)** | Play the original Fallout campaign on the Fallout 2 engine. Experimental installer; bring your own Fallout 1 and Fallout 2 files. |
+| **[Fallout: Sonora](https://github.com/NovaRain/Fallout-Sonora-English), [Fallout: Nevada](https://github.com/HogLord69/fallout-english-localization), [Fallout 1.5: Resurrection](https://resurrection.cz/en/), [Fallout: Yesterday](https://gitlab.com/falloutfans/fallouty)** | Community campaigns with installers in the experimental build. Each has its own data requirements; do not use your only save to test a preview. |
+| **[Olympus 2207](https://olympus2207.com/), [Fallout 2 Megamod](https://www.moddb.com/mods/mib88-megamod)** | Catalog entries only in the documented test build. No supported installer is advertised. |
 
 ## Pip-Boy 2000 theme
 
@@ -52,7 +80,6 @@ Details: [docs/dualscreen.md](docs/dualscreen.md).
 - **Touch:** tap to act, long press for the action menu, drag to move items, two fingers to zoom the map. Optionally the cursor follows your finger on the top screen (tap = click, hold = right click).
 - **Bottom-screen TOUCHPAD** (dashboard tool column): drag to move the cursor, tap to click, two-finger tap to right click, hold then drag to carry.
 - **Controller:** right stick moves a cursor (A / R3 click, B / R3 held right click), left stick and d-pad move focus on screens, and every button has a map action (inventory, Pip-Boy, sneak, quick use...).
-- **Mod Organizer:** a MODS button on the main menu. Add mods from a zip, switch them on or off and drag to set the order (nothing in the game folder is overwritten). Profiles keep their own mods, saves and ini files; Vanilla is your game as before.
 - **Remapping:** Settings → Controls has a picker for each of the 16 buttons and a reset. Stored in `[touch] gamepad_bindings`.
 
 Details: [docs/mouse-controls.md](docs/mouse-controls.md), [docs/gamepad-stage3.md](docs/gamepad-stage3.md).
@@ -74,18 +101,16 @@ The full list of changes is the git history over upstream.
 
 ## Install on Android
 
-1. Download the APK ([v2.1.0](https://github.com/sirbilliams/Fallout2Ce-Dualscreen-Android/releases/tag/v2.1.0), `Fallout2-Dualscreen.apk`; the newest development build is always at [latest](https://github.com/sirbilliams/Fallout2Ce-Dualscreen-Android/releases/tag/latest)) and install it. Updates install over it and keep your saves.
-2. Copy your Fallout 2 folder from a computer to the phone: as is, or as one archive (cable, cloud drive, messenger). Mods installed there (for example [RPU](https://github.com/BGforgeNet/Fallout2_Restoration_Project)) and saves come along.
-3. Start the app and choose that folder or archive.
+1. Download **Fallout2-Dualscreen.apk** from the [latest stable release](https://github.com/sirbilliams/Fallout2Ce-Dualscreen-Android/releases/latest). When updating, install over your existing copy; don't uninstall as a shortcut if Android rejects the update.
+2. Copy your owned Fallout 2 folder to your device, as a folder or an archive. If you use [RPU](https://github.com/BGforgeNet/Fallout2_Restoration_Project), apply it to the game folder before copying.
+3. Open the app and select the folder or archive. For named profiles, keep a separate backup as described above.
 
-Tested on a Redmi 15C (Android 16); the dual-screen companion is made for the AYN Thor. Android 7.0 or newer, arm64.
-
-**Recommended setup: Fallout 2 + [Restoration Project (RPU)](https://github.com/BGforgeNet/Fallout2_Restoration_Project) 2.4.34.** The port is played and tested with it. RPU relies on sfall, which this engine reimplements: Fallout 2: Community Engine, the continuation of the original Fallout 2 Community Edition. Install RPU into the game folder on a computer, then copy the folder to the phone.
+Android 7.0 or newer. The port has been used on the Redmi 15C and is designed to use both displays on the AYN Thor.
 
 ## Known limitations
 
 - Landscape only; portrait is planned.
-- Android only: no desktop, macOS or iOS builds are published. Desktop builds from source keep CE's original windows (`[touch] mobile_ui=0`) and are only used for development and tests.
+- Android is the supported release platform. The separate [Linux 3D view test](https://github.com/sirbilliams/Fallout2Ce-Dualscreen-Android/releases/tag/view3d-fp1) is experimental, not a stable desktop release. No supported macOS or iOS releases.
 - Mods with their own script windows are not covered by the touch UI (none of the popular ones use them).
 
 ## Building
