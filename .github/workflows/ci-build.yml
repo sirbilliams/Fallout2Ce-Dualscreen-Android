@@ -111,25 +111,47 @@ jobs:
 
       - name: Verify Game Picker upgrade
         if: github.ref == 'refs/tags/picker-preview-1'
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           test "$SIGNING" = stable
           ./os/android/gradlew -p os/android --no-daemon :app:testPhoneUnitTest
           tools=$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)
           apk=out/Fallout2-Dualscreen.apk
-          cert=$("$tools/apksigner" verify --print-certs "$apk" | awk -F ': ' '/certificate SHA-256 digest:/ {print $2}')
-          test "$cert" = dee8ed32ae35757e6217d274fe654d36f1426d0970f6b9abb0fc4438e94b082b
-          pkg=$("$tools/aapt" dump badging "$apk" | sed -n '1p')
-          [[ "$pkg" == *"name='io.github.sirbilliams.fallout2ce.dualscreen.debug'"* ]]
-          code=$(sed -n "s/.*versionCode='\([0-9]*\)'.*/\1/p" <<< "$pkg")
-          test "$code" -gt 1030004068
+          ref=$(mktemp -d)
+          gh release download v2.1.1 --repo "$GITHUB_REPOSITORY" --pattern Fallout2-Dualscreen.apk --dir "$ref"
+          old="$ref/Fallout2-Dualscreen.apk"
+          signer() {
+            "$tools/apksigner" verify --print-certs "$1" | awk -F ': ' '/certificate SHA-256 digest:/ {print $2}' | sort
+          }
+          before=$(signer "$old")
+          after=$(signer "$apk")
+          echo "Stable signing SHA-256: $before"
+          echo "Preview signing SHA-256: $after"
+          if [ -z "$before" ] || [ "$before" != "$after" ]; then
+            echo "::error::Preview APK signer does not match the published stable APK"; exit 1
+          fi
+          old_pkg=$("$tools/aapt" dump badging "$old" | sed -n '1p')
+          new_pkg=$("$tools/aapt" dump badging "$apk" | sed -n '1p')
+          printf 'Stable manifest: %s\nPreview manifest: %s\n' "$old_pkg" "$new_pkg"
+          for pkg in "$old_pkg" "$new_pkg"; do
+            if [[ "$pkg" != *"name='io.github.sirbilliams.fallout2ce.dualscreen.debug'"* ]]; then
+              echo "::error::Unexpected Fallout 2 package ID"; exit 1
+            fi
+          done
+          old_code=$(sed -n "s/.*versionCode='\([0-9]*\)'.*/\1/p" <<< "$old_pkg")
+          new_code=$(sed -n "s/.*versionCode='\([0-9]*\)'.*/\1/p" <<< "$new_pkg")
+          if ! [ "$new_code" -gt "$old_code" ] || ! [ "$new_code" -gt 1030004068 ]; then
+            echo "::error::Preview versionCode must exceed the stable release and Build 65"; exit 1
+          fi
           python3 - <<'PYCODE'
           import zipfile
           with zipfile.ZipFile('out/Fallout2-Dualscreen.apk') as apk:
               dex = b''.join(apk.read(name) for name in apk.namelist() if name.startswith('classes') and name.endswith('.dex'))
               native = apk.read('lib/arm64-v8a/libfallout2-ce.so')
-              assert b'GameInstall' in dex
-              assert b'Picker:' in native and b'Fallout: Yesterday' in native
+              assert b'GameInstall' in dex, 'Expansion installer is missing'
+              assert b'Picker:' in native and b'Fallout: Yesterday' in native, 'Game Picker content is missing'
           PYCODE
 
       - name: Upload APK
