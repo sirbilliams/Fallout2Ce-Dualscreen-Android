@@ -152,6 +152,10 @@ namespace {
         unsigned char ch;
         bool pixelDollar = false;
         bool fittedDollar = false;
+        // "_" in a font without one: the hyphen's width, drawn as a stroke on
+        // the baseline.
+        bool underscore = false;
+        bool verticalBar = false;
     };
 
     bool hasGlyph(const GameFont& font, unsigned char ch)
@@ -163,6 +167,18 @@ namespace {
     // active charset and the actual AAF glyph table cannot represent the text.
     void appendGlyph(std::vector<TextGlyph>& out, char32_t cp, GameFont* font)
     {
+        if (cp == U'|' && !hasGlyph(*font, '|')) {
+            TextGlyph glyph = { font, '|' };
+            glyph.verticalBar = true;
+            out.push_back(glyph);
+            return;
+        }
+        if (cp == U'_' && !hasGlyph(*font, '_') && hasGlyph(*font, '-')) {
+            TextGlyph glyph = { font, '-' };
+            glyph.underscore = true;
+            out.push_back(glyph);
+            return;
+        }
         unsigned char ch = gameCharsetEncode(cp);
         if (cp == U'$') {
             GameFont* best = nullptr;
@@ -275,6 +291,7 @@ namespace {
 
     float glyphAdvance(const TextGlyph& glyph, const GameFont& font)
     {
+        if (glyph.verticalBar) return std::max(1, font.digitStroke) + font.letterSpacing;
         // CRT face: natural proportional spacing, tabular digits so clocks and counters do not jitter.
         if (muiSkinPipboy() && glyph.ch >= '0' && glyph.ch <= '9') return font.width['0'] + font.letterSpacing;
         return glyph.fittedDollar ? (font.width['0'] > 0 ? font.width['0'] : digitInk(font).w) + font.letterSpacing : advanceOf(glyph.ch, *glyph.font);
@@ -294,6 +311,14 @@ namespace {
         float height = size * 1.05f;
         if (muiSkinPipboy()) return { 1, std::max(1.0f, std::round(height / 9.0f * 4.0f) / 4.0f) };
         if (size < 26.0f) {
+            if (muiCurrentSurface() == MuiSurface::Top) {
+                GameFont* face = loadFont(1);
+                float nativeHeight = face != nullptr ? std::max(1, face->maxHeight) : 9;
+                float scale = height / nativeHeight;
+                // Whole pixels from 1x up, so small text stays crisp.
+                if (scale >= 1.0f) return { 1, std::floor(scale) };
+                return { 1, std::max(0.25f, std::floor(scale * 4.0f) / 4.0f) };
+            }
             return { 1, std::clamp(floorf(height / 9.0f + 0.3f), 2.0f, 3.0f) };
         }
         return { 2, std::clamp(roundf(height / 24.0f * 4.0f) / 4.0f, 1.0f, 4.0f) };
@@ -350,6 +375,14 @@ namespace {
                         SDL_SetRenderDrawColor(renderer, ink.r, ink.g, ink.b, ink.a);
                         SDL_RenderFillRectF(renderer, &bar);
                     }
+                } else if (glyph.underscore || glyph.verticalBar) {
+                    float stroke = std::max(1.0f, roundf(font->digitStroke * scale));
+                    SDL_FRect bar = glyph.verticalBar
+                        ? SDL_FRect { roundf(pen), top, stroke, roundf(font->maxHeight * scale) }
+                        : SDL_FRect { roundf(pen), roundf(top + font->maxHeight * scale - stroke), roundf(face.width[ch] * scale), stroke };
+                    SDL_SetRenderDrawBlendMode(renderer, SDL_BLENDMODE_BLEND);
+                    SDL_SetRenderDrawColor(renderer, ink.r, ink.g, ink.b, ink.a);
+                    SDL_RenderFillRectF(renderer, &bar);
                 } else if (face.width[ch] > 0 && ch != ' ') {
                     SDL_SetTextureScaleMode(face.texture, scale == floorf(scale) ? SDL_ScaleModeNearest : SDL_ScaleModeLinear);
                     SDL_SetTextureColorMod(face.texture, ink.r, ink.g, ink.b);
@@ -453,6 +486,9 @@ namespace {
     constexpr int kMetalSourceWidth = 256;
     constexpr int kMetalSourceHeight = 200;
 
+    // `metalTintFor` by button art, emptied by `muiGameSkinReset`.
+    std::map<std::string, MuiColor> gMetalTints;
+
     SDL_Texture* metalTexture(int* width, int* height)
     {
         static std::vector<unsigned char> pixels;
@@ -480,11 +516,19 @@ namespace {
         return muiIndexedTexture("skin.metal", pixels.data(), outWidth, outHeight, 0);
     }
 
+    // Metal and the middle of the game's buttons: with `art_upscale` in a
+    // grain half as coarse as the chunky pixels.
+    float grainScale(float scale)
+    {
+        return muiArtUpscale() ? scale * 0.5f : scale;
+    }
+
     void fillMetal(const MuiRect& rect, MuiColor tint, float scale)
     {
         if (rect.w <= 0.0f || rect.h <= 0.0f) {
             return;
         }
+        scale = grainScale(scale);
 
         int width;
         int height;
@@ -752,14 +796,26 @@ namespace {
 
 } // namespace
 
+// The theme of the surface being drawn: `bottom_theme` on a dual-screen
+// device's bottom screen, `top_theme` on its top screen and on a single
+// screen. 0 Fallout, 1 Classic, 2 Pip-Boy 2000.
+int muiSurfaceTheme()
+{
+    if (muiBottomActive() && muiCurrentSurface() == MuiSurface::Bottom) {
+        return settings.touch.bottom_theme;
+    }
+    return settings.touch.top_theme;
+}
+
 bool muiSkinPipboy()
 {
-    return muiBottomActive() && muiCurrentSurface() == MuiSurface::Bottom && settings.touch.bottom_theme == 2;
+    return muiSurfaceTheme() == 2;
 }
 
 bool muiSkinFallout()
 {
-    return muiBottomActive() && muiCurrentSurface() == MuiSurface::Bottom && (settings.touch.bottom_theme == 0 || settings.touch.bottom_theme == 2);
+    int theme = muiSurfaceTheme();
+    return theme == 0 || theme == 2;
 }
 
 float muiGameTextWidth(const std::u32string& text, float size)
@@ -909,7 +965,84 @@ bool muiGameDrawInk(MuiArtGroup group, const char* name, const MuiRect& dest, Mu
     return true;
 }
 
-bool muiGameDrawNineSlice(const char* name, const MuiRect& dest, int corner, float scale, MuiColor tint)
+namespace {
+
+    // Average color of the art's pixels in [x0, x1) x [y0, y1) (transparent
+    // ones left out), in the game's palette.
+    bool averageColor(FrmImage* image, int x0, int y0, int x1, int y1, float rgb[3])
+    {
+        double sum[3] = { 0.0, 0.0, 0.0 };
+        int count = 0;
+        for (int y = std::max(y0, 0); y < std::min(y1, image->getHeight()); y++) {
+            for (int x = std::max(x0, 0); x < std::min(x1, image->getWidth()); x++) {
+                unsigned char index = image->getData()[y * image->getWidth() + x];
+                if (index == 0) {
+                    continue;
+                }
+                for (int channel = 0; channel < 3; channel++) {
+                    sum[channel] += _cmap[index * 3 + channel] * 4.0;
+                }
+                count++;
+            }
+        }
+        if (count == 0) {
+            return false;
+        }
+        for (int channel = 0; channel < 3; channel++) {
+            rgb[channel] = static_cast<float>(sum[channel] / count);
+        }
+        return true;
+    }
+
+    // The tint that turns the metal into the color of the middle of the
+    // button art [name] (a multiply, so up to the metal's own brightness).
+    // False if the art or the metal is missing (nothing is remembered).
+    bool metalTintFor(const char* name, int corner, MuiColor* tint)
+    {
+        auto found = gMetalTints.find(name);
+        if (found != gMetalTints.end()) {
+            *tint = found->second;
+            return true;
+        }
+        FrmImage* art = artImage(MuiArtGroup::Interface, name);
+        FrmImage* metal = artImage(MuiArtGroup::Interface, "ceditbkg");
+        float button[3];
+        float plate[3];
+        if (art == nullptr || metal == nullptr
+            || !averageColor(art, corner, corner, art->getWidth() - corner, art->getHeight() - corner, button)
+            || !averageColor(metal, 0, 0, kMetalSourceWidth, kMetalSourceHeight, plate)) {
+            return false;
+        }
+        auto channel = [&](int c) { return static_cast<unsigned char>(std::clamp(button[c] / std::max(plate[c], 1.0f) * 255.0f, 0.0f, 255.0f)); };
+        *tint = { channel(0), channel(1), channel(2), 255 };
+        gMetalTints[name] = *tint;
+        return true;
+    }
+
+    // Edges and the middle of a plate repeated at the art's pixel size
+    // ([pixelW] x [pixelH] output pixels each), never stretched: a few
+    // pixels stretched over a wide button are blocks. The last tile takes
+    // only as much of the art as fits, so nothing is drawn past [target].
+    void drawRepeated(SDL_Renderer* renderer, SDL_Texture* texture, const SDL_Rect& source, const MuiRect& target, float pixelW, float pixelH)
+    {
+        float tileW = source.w * pixelW;
+        float tileH = source.h * pixelH;
+        for (float y = target.y; y < target.bottom(); y += tileH) {
+            float h = std::min(tileH, target.bottom() - y);
+            int partH = std::clamp(static_cast<int>(roundf(h / pixelH)), 1, source.h);
+            for (float x = target.x; x < target.right(); x += tileW) {
+                float w = std::min(tileW, target.right() - x);
+                int partW = std::clamp(static_cast<int>(roundf(w / pixelW)), 1, source.w);
+                SDL_Rect part = { source.x, source.y, partW, partH };
+                SDL_FRect tile = { x, y, w, h };
+                SDL_RenderCopyF(renderer, texture, &part, &tile);
+            }
+        }
+    }
+
+} // namespace
+
+bool muiGameDrawNineSlice(const char* name, const MuiRect& dest, int corner, float scale, MuiColor tint, bool repeat)
 {
     int width;
     int height;
@@ -935,6 +1068,7 @@ bool muiGameDrawNineSlice(const char* name, const MuiRect& dest, int corner, flo
     float ys[4] = { dest.y, dest.y + edge, dest.bottom() - edge, dest.bottom() };
     int sx[4] = { 0, corner, width - corner, width };
     int sy[4] = { 0, corner, height - corner, height };
+    bool linear = false;
 #ifdef FALLOUT_HD
     {
         // HD art: source rects in texels of the bigger texture.
@@ -947,16 +1081,55 @@ bool muiGameDrawNineSlice(const char* name, const MuiRect& dest, int corner, flo
                 sy[i] = sy[i] * textureHeight / height;
             }
             SDL_SetTextureScaleMode(texture, SDL_ScaleModeLinear);
+            linear = true;
         }
     }
 #endif
+
+    // Repeated: pieces on whole pixels so they meet without gaps. Linear
+    // filtered (HD) art keeps its edges stretched, a part of it repeated
+    // picks up its neighbours' texels at every tile's border.
+    if (repeat) {
+        for (int i = 0; i < 4; i++) {
+            xs[i] = roundf(xs[i]);
+            ys[i] = roundf(ys[i]);
+        }
+    }
+    // No corners left (a tiny plate): nothing to take the pixel size from.
+    bool corners = corner > 0 && xs[1] > xs[0] && ys[1] > ys[0];
+    bool tiled = repeat && !linear && corners;
+    // The corner's pixel size as drawn (smaller on small buttons): the
+    // edges and the middle repeat at it.
+    float pixelX = corners ? (xs[1] - xs[0]) / (sx[1] - sx[0]) : scale;
+    float pixelY = corners ? (ys[1] - ys[0]) / (sy[1] - sy[0]) : scale;
+    // The middle: the seamless metal in its color (the art's own middle
+    // repeated shows a grid), the art's middle if there is no metal.
+    MuiColor metalTint = { 255, 255, 255, 255 };
+    int metalWidth;
+    int metalHeight;
+    bool metal = repeat && corners && metalTexture(&metalWidth, &metalHeight) != nullptr && metalTintFor(name, corner, &metalTint);
+
     for (int row = 0; row < 3; row++) {
         for (int column = 0; column < 3; column++) {
             SDL_Rect source = { sx[column], sy[row], sx[column + 1] - sx[column], sy[row + 1] - sy[row] };
             SDL_FRect target = { xs[column], ys[row], xs[column + 1] - xs[column], ys[row + 1] - ys[row] };
-            if (source.w > 0 && source.h > 0 && target.w > 0.0f && target.h > 0.0f) {
-                SDL_RenderCopyF(renderer, texture, &source, &target);
+            if (source.w <= 0 || source.h <= 0 || target.w <= 0.0f || target.h <= 0.0f) {
+                continue;
             }
+            bool middleColumn = column == 1;
+            bool middleRow = row == 1;
+            if (middleColumn && middleRow && metal) {
+                MuiColor metalPixel = { static_cast<unsigned char>(metalTint.r * tint.r / 255), static_cast<unsigned char>(metalTint.g * tint.g / 255), static_cast<unsigned char>(metalTint.b * tint.b / 255), tint.a };
+                fillMetal({ target.x, target.y, target.w, target.h }, metalPixel, (xs[1] - xs[0]) / corner);
+                continue;
+            }
+            if (tiled && (middleColumn || middleRow)) {
+                float pixelW = middleColumn ? pixelX : target.w / source.w;
+                float pixelH = middleRow ? pixelY : target.h / source.h;
+                drawRepeated(renderer, texture, source, { target.x, target.y, target.w, target.h }, pixelW, pixelH);
+                continue;
+            }
+            SDL_RenderCopyF(renderer, texture, &source, &target);
         }
     }
     return true;
@@ -1126,13 +1299,22 @@ void muiGameButton(MuiContext& ui, const MuiRect& rect, bool pressed, bool prima
         return;
     }
     MuiColor tint = primary ? muiRgb(0xFF9A86) : muiRgb(0xFFFFFF);
-    if (!muiGameDrawNineSlice(pressed ? "skldxon" : "skldxoff", rect, 5, artScale(ui), tint)) {
+    if (!muiGameDrawNineSlice(pressed ? "skldxon" : "skldxoff", rect, 5, artScale(ui), tint, true)) {
         muiFillRect(rect, primary ? muiTheme().buttonPrimary : muiTheme().button);
         return;
     }
     if (pressed) {
         muiFillRect(rect.inset(artScale(ui) * 2.0f), muiRgb(0x000000, 60));
     }
+}
+
+bool muiGameTab(MuiContext& ui, const MuiRect& rect, bool pressed, bool active)
+{
+    if (!muiSkinFallout() || muiSkinPipboy()) {
+        return false;
+    }
+    muiGameButton(ui, rect, pressed, active);
+    return true;
 }
 
 void muiGameNamePlate(MuiContext& ui, float x, float y, const std::u32string& text)
@@ -1152,7 +1334,7 @@ void muiGameNamePlate(MuiContext& ui, float x, float y, const std::u32string& te
     float height = ui.dp(19.0f);
     float width = textW + pixel * 12.0f;
     MuiRect plate = { x - width / 2.0f, y - height / 2.0f, width, height };
-    muiGameDrawNineSlice("skldxoff", plate, 5, scale * pixel);
+    muiGameDrawNineSlice("skldxoff", plate, 5, scale * pixel, { 255, 255, 255, 255 }, true);
     muiGameDrawRole(text, plate.x + (plate.w - textW) / 2.0f, plate.y + (plate.h - muiGameRoleHeight(MuiFontRole::Label, 2.0f)) / 2.0f, MuiFontRole::Label, 2.0f, muiRgb(0xC9A94A));
 }
 
@@ -1232,8 +1414,12 @@ void muiPipboyOverlay(MuiContext& ui)
     muiFillGradient({ r.x, r.y, r.w, edge }, dark, dark, clear, clear);
     muiFillGradient({ r.x, r.bottom() - edge, r.w, edge }, clear, clear, dark, dark);
     // Nonblocking power-on pulse. Any touch skips it; reduced motion disables it.
-    static unsigned int opened = 0;
-    static bool skipped = false;
+    struct Pulse {
+        unsigned int opened = 0;
+        bool skipped = false;
+    };
+    static Pulse pulses[kMuiSurfaceCount];
+    auto& [opened, skipped] = pulses[static_cast<int>(ui.surface)];
     if (ui.current != nullptr && opened != ui.current->openTime) {
         opened = ui.current->openTime;
         skipped = false;
@@ -1251,6 +1437,7 @@ void muiGameSkinReset()
         font.failed = false;
     }
     gInk.clear();
+    gMetalTints.clear();
 }
 
 } // namespace fallout

@@ -2355,6 +2355,40 @@ static const DevAutotestStep kDevAutotestNewGameElderSteps[] = {
     { DEV_AUTOTEST_ACTION_NONE, 0, 0, 0, 30, "ve04_frame" },
 };
 
+// The premade-character selector from the game picker: each character's
+// page and the own character's.
+static const DevAutotestStep kDevAutotestSelectorSteps[] = {
+    { DEV_AUTOTEST_ACTION_NONE, 0, 0, 0, 40, "sx00_picker" },
+    { DEV_AUTOTEST_ACTION_MUI_TAP, 0, 0, 0, 30, "sx01_fallout2", "picker.page.0" },
+    { DEV_AUTOTEST_ACTION_PAD, 0, 0, 0, 90, "sx02_title" },
+    { DEV_AUTOTEST_ACTION_MUI_TAP, 0, 0, 0, 60, "sx03_first", "mainmenu.new" },
+    { DEV_AUTOTEST_ACTION_CHECK_WIDGET, 1, 0, 0, 1, "sx03_first_selected", "selector.card.0" },
+    { DEV_AUTOTEST_ACTION_CHECK_WIDGET, 0, 0, 0, 1, "sx03_first_fits", "selector.stats.overflow" },
+    { DEV_AUTOTEST_ACTION_MUI_TAP, 0, 0, 0, 30, "sx04_second", "selector.tabs.1" },
+    { DEV_AUTOTEST_ACTION_CHECK_WIDGET, 1, 0, 0, 1, "sx04_second_selected", "selector.card.1" },
+    { DEV_AUTOTEST_ACTION_CHECK_WIDGET, 0, 0, 0, 1, "sx04_second_fits", "selector.stats.overflow" },
+    { DEV_AUTOTEST_ACTION_MUI_TAP, 0, 0, 0, 30, "sx05_third", "selector.tabs.2" },
+    { DEV_AUTOTEST_ACTION_CHECK_WIDGET, 1, 0, 0, 1, "sx05_third_selected", "selector.card.2" },
+    { DEV_AUTOTEST_ACTION_CHECK_WIDGET, 0, 0, 0, 1, "sx05_third_fits", "selector.stats.overflow" },
+    { DEV_AUTOTEST_ACTION_MUI_TAP, 0, 0, 0, 30, "sx06_own", "selector.tabs.3" },
+    { DEV_AUTOTEST_ACTION_CHECK_WIDGET, 1, 0, 0, 1, "sx06_own_selected", "selector.card.3" },
+    { DEV_AUTOTEST_ACTION_CHECK_WIDGET, 0, 0, 0, 1, "sx06_own_fits", "selector.stats.overflow" },
+    { DEV_AUTOTEST_ACTION_CHECK_WIDGET, 1, 0, 0, 1, "sx07_create_shown", "selector.create" },
+};
+
+// Run at 640x480 with the native Fallout face and an occupied save slot.
+static const DevAutotestStep kDevAutotestTopSkinSteps[] = {
+    { DEV_AUTOTEST_ACTION_NONE, 0, 0, 0, 40, "ts00_picker" },
+    { DEV_AUTOTEST_ACTION_MUI_TAP, 0, 0, 0, 30, "ts01_fallout2", "picker.page.0" },
+    { DEV_AUTOTEST_ACTION_PAD, 0, 0, 0, 90, "ts02_title" },
+    { DEV_AUTOTEST_ACTION_MUI_TAP, 0, 0, 0, 40, "ts03_settings", "mainmenu.settings" },
+    { DEV_AUTOTEST_ACTION_MUI_TAP, 0, 0, 0, 30, "ts04_display", "prefs.sections.3" },
+    { DEV_AUTOTEST_ACTION_CHECK_WIDGET, 1, 0, 0, 1, "ts05_dim_shown", "prefs.rows.1081" },
+    { DEV_AUTOTEST_ACTION_MUI_TAP, 0, 0, 0, 40, "ts06_title", "prefs.back" },
+    { DEV_AUTOTEST_ACTION_MUI_TAP, 0, 0, 0, 50, "ts07_load", "mainmenu.load" },
+    { DEV_AUTOTEST_ACTION_CHECK_WIDGET, 1, 0, 0, 1, "ts08_slot_shown", "loadsave.slots.1" },
+};
+
 // Title screen of the mobile UI: settings and back, the character selector
 // (tabs, a swipe, the own character's card, back), Continue loads the save
 // made last.
@@ -2489,9 +2523,7 @@ static const DevAutotestStep kDevAutotestCombatPanelSteps[] = {
         { DEV_AUTOTEST_ACTION_TIME_DUDE_ANIMATION, 0, 4, ROTATION_SW, 200, prefix "_walk" },       \
         { DEV_AUTOTEST_ACTION_TIME_DUDE_ANIMATION, 1, 4, ROTATION_NE, 200, prefix "_run" },        \
         { DEV_AUTOTEST_ACTION_TIME_DUDE_ANIMATION, 2, ANIM_THROW_PUNCH, 0, 120, prefix "_punch" }, \
-    {                                                                                              \
-        DEV_AUTOTEST_ACTION_LOG_ANIMATION_SOUND, 0, 0, 0, 1, prefix "_burst_sound", "WAH2XXX2"     \
-    }
+        { DEV_AUTOTEST_ACTION_LOG_ANIMATION_SOUND, 0, 0, 0, 1, prefix "_burst_sound", "WAH2XXX2" }
 
 static const DevAutotestStep kDevAutotestCombatSpeedSteps[] = {
     { DEV_AUTOTEST_ACTION_NONE, 0, 0, 0, 30, "v00_start" },
@@ -3082,6 +3114,13 @@ void devAutotestSetScenario(const char* name)
     } else if (strcmp(name, "modsui") == 0) {
         gDevAutotestSteps = kDevAutotestModsUiSteps;
         gDevAutotestStepCount = sizeof(kDevAutotestModsUiSteps) / sizeof(kDevAutotestModsUiSteps[0]);
+    } else if (strcmp(name, "topskin") == 0) {
+        gDevAutotestSteps = kDevAutotestTopSkinSteps;
+        gDevAutotestStepCount = sizeof(kDevAutotestTopSkinSteps) / sizeof(kDevAutotestTopSkinSteps[0]);
+        gDevAutotestSaves = DevAutotestSaves::TestSaveInSlot1;
+    } else if (strcmp(name, "selector") == 0) {
+        gDevAutotestSteps = kDevAutotestSelectorSteps;
+        gDevAutotestStepCount = sizeof(kDevAutotestSelectorSteps) / sizeof(kDevAutotestSelectorSteps[0]);
     } else if (strcmp(name, "mainmenu") == 0) {
         gDevAutotestSteps = kDevAutotestMainMenuSteps;
         gDevAutotestStepCount = sizeof(kDevAutotestMainMenuSteps) / sizeof(kDevAutotestMainMenuSteps[0]);

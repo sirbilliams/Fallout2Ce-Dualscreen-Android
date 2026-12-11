@@ -12,6 +12,7 @@
 #include "input.h"
 #include "kb.h"
 #include "mui.h"
+#include "mui_gameskin.h"
 #include "mui_pad.h"
 #include "palette.h"
 #include "settings.h"
@@ -124,10 +125,10 @@ namespace {
         muiFillGradient(rect, theme.background, theme.well, theme.panel, theme.background);
         if (index == 0) {
             int w = 0, h = 0;
-            SDL_Texture* image = muiPictureTexture(InterfaceFrmId("HR_MAINMENU.FRM"), &w, &h);
+            SDL_Texture* image = muiPictureTexture(InterfaceFrmId("HR_MAINMENU.FRM"), &w, &h, true);
             int left = 0;
             if (!image) {
-                image = muiPictureTexture(FrmId(InterfaceFrameId::MainMenuBackgroundImage), &w, &h);
+                image = muiPictureTexture(FrmId(InterfaceFrameId::MainMenuBackgroundImage), &w, &h, true);
                 left = 215; // Omit the vanilla menu's baked-in button plates.
             }
             if (image && h > 0 && w > left) {
@@ -138,7 +139,17 @@ namespace {
         }
         MuiRect title = { rect.x + ui.dp(22), rect.y + rect.h * 0.28f, rect.w - ui.dp(44), rect.h * 0.3f };
         auto label = muiDecodeUtf8(entry.title);
-        muiDrawTextAligned(label, title, muiFitTextSize(label, title.w, std::max(ui.dp(52), rect.w * 0.065f), ui.dp(20)), theme.accent, MuiAlign::Start, MuiAlign::Center);
+        if (muiSkinFallout() && !muiSkinPipboy()) {
+            // The game's title face, as large as fits left of the picture.
+            float wanted = std::max(ui.dp(52), rect.w * 0.065f);
+            float maxScale = std::max(1.0f, floorf(wanted / muiGameRoleHeight(MuiFontRole::Title, 1.0f) * 4.0f) / 4.0f);
+            float scale = muiGameFitScale(label, MuiFontRole::Title, std::min(title.w, rect.w * 0.33f), maxScale);
+            // Whole pixels: the face's grain stays crisp.
+            scale = std::max(1.0f, floorf(scale));
+            muiGameDrawRole(label, title.x, title.centerY() - muiGameRoleHeight(MuiFontRole::Title, scale) / 2.0f, MuiFontRole::Title, scale, theme.accent);
+        } else {
+            muiDrawTextAligned(label, title, muiFitTextSize(label, title.w, std::max(ui.dp(52), rect.w * 0.065f), ui.dp(20)), theme.accent, MuiAlign::Start, MuiAlign::Center);
+        }
         if (entry.experimental) {
             muiDrawTextAligned(text(405, "Experimental"), { title.x, title.bottom(), title.w, ui.dp(30) }, ui.dp(16), theme.warning, MuiAlign::Start, MuiAlign::Center);
         }

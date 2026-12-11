@@ -1,4 +1,5 @@
 #include "mui.h"
+#include "mui_gameskin.h"
 #include "mui_screens.h"
 #include "mui_skin.h"
 
@@ -105,6 +106,9 @@ namespace {
     constexpr int kTextDialogueTapSkip = 950;
     constexpr int kTextBarterConfirm = 951;
     constexpr int kTextBottomTheme = 960;
+    constexpr int kTextTopTheme = 975;
+    constexpr int kTextArtUpscale = 976;
+    constexpr int kTextArtUpscaleNote = 977;
     constexpr int kTextDualScreen = 900;
     constexpr int kTextDualScreenNote = 901;
     constexpr int kTextTacticalViewNote = 374;
@@ -226,6 +230,8 @@ namespace {
         bool dialogueTapSkip;
         bool barterConfirm;
         int bottomTheme;
+        int topTheme;
+        bool artUpscale;
         bool reduceMotion;
         int perfMode;
         int bottomDimSeconds;
@@ -286,6 +292,8 @@ namespace {
         values.touchHoldMs = settings.touch.touch_hold_ms;
         values.cursorSpeed = settings.touch.cursor_speed;
         values.bottomTheme = settings.touch.bottom_theme;
+        values.topTheme = settings.touch.top_theme;
+        values.artUpscale = settings.touch.art_upscale;
         values.reduceMotion = settings.touch.reduce_motion;
         values.saveCompatibility = settings.enhancements.save_compatibility;
         values.suspendSave = settings.enhancements.auto_quicksave_on_suspend;
@@ -334,6 +342,8 @@ namespace {
         values.touchHoldMs = TouchSettings().touch_hold_ms;
         values.cursorSpeed = TouchSettings().cursor_speed;
         values.bottomTheme = TouchSettings().bottom_theme;
+        values.topTheme = TouchSettings().top_theme;
+        values.artUpscale = TouchSettings().art_upscale;
         values.reduceMotion = TouchSettings().reduce_motion;
         values.saveCompatibility = EnhancementSettings().save_compatibility;
         values.suspendSave = true;
@@ -420,6 +430,8 @@ namespace {
         settings.touch.dialogue_tap_skip = values.dialogueTapSkip;
         settings.touch.barter_confirm = values.barterConfirm;
         settings.touch.bottom_theme = values.bottomTheme;
+        settings.touch.top_theme = values.topTheme;
+        settings.touch.art_upscale = values.artUpscale;
         settings.touch.reduce_motion = values.reduceMotion;
         settings.touch.perf_mode = values.perfMode ? "saver" : "balanced";
         settings.touch.bottom_dim_seconds = values.bottomDimSeconds;
@@ -598,7 +610,7 @@ namespace {
     {
         std::vector<Row> rows;
 
-        auto choice = [&](Section section, int textId, const char* fallback, std::vector<int> options, int PreferenceValues::*field) {
+        auto choice = [&](Section section, int textId, const char* fallback, std::vector<int> options, int PreferenceValues::* field) {
             Row row { section, RowKind::Choice, textId, fallback };
             row.options = options;
             row.get = [field](const Values& values) { return static_cast<float>(values.preferences.*field); };
@@ -607,21 +619,21 @@ namespace {
         };
 
         // Off / on of the game's window (OPTIONS.MSG labels in that order).
-        auto preferenceToggle = [&](Section section, int textId, const char* fallback, int PreferenceValues::*field) {
+        auto preferenceToggle = [&](Section section, int textId, const char* fallback, int PreferenceValues::* field) {
             Row row { section, RowKind::Toggle, textId, fallback };
             row.get = [field](const Values& values) { return static_cast<float>(values.preferences.*field); };
             row.set = [field](Values& values, float value) { values.preferences.*field = value != 0.0f ? 1 : 0; };
             rows.push_back(row);
         };
 
-        auto toggle = [&](Section section, int textId, const char* fallback, Origin origin, bool Values::*field) {
+        auto toggle = [&](Section section, int textId, const char* fallback, Origin origin, bool Values::* field) {
             Row row { section, RowKind::Toggle, textId, fallback, origin };
             row.get = [field](const Values& values) { return values.*field ? 1.0f : 0.0f; };
             row.set = [field](Values& values, float value) { values.*field = value != 0.0f; };
             rows.push_back(row);
         };
 
-        auto volume = [&](int textId, const char* fallback, int PreferenceValues::*field, Sample sample) {
+        auto volume = [&](int textId, const char* fallback, int PreferenceValues::* field, Sample sample) {
             Row row { Section::Sound, RowKind::Slider, textId, fallback };
             row.minValue = 0.0f;
             row.maxValue = static_cast<float>(VOLUME_MAX);
@@ -901,6 +913,21 @@ namespace {
             rows.push_back(row);
         }
         {
+            // The same themes for the top screen, and for a single screen.
+            Row row { Section::Display, RowKind::Choice, kTextTopTheme, "Top screen theme", Origin::Port };
+            row.options = { 961, 962, 963 };
+            row.optionsFromCe = true;
+            row.get = [](const Values& values) { return static_cast<float>(values.topTheme); };
+            row.set = [](Values& values, float value) { values.topTheme = static_cast<int>(value); };
+            rows.push_back(row);
+        }
+        {
+            Row row { Section::Display, RowKind::Toggle, kTextArtUpscale, "Sharpen the game's art", Origin::Port, kTextArtUpscaleNote, "Portraits and pictures redrawn at higher resolution, the Fallout theme's metal in a finer grain" };
+            row.get = [](const Values& values) { return values.artUpscale ? 1.0f : 0.0f; };
+            row.set = [](Values& values, float value) { values.artUpscale = value != 0.0f; };
+            rows.push_back(row);
+        }
+        {
             Row motion { Section::Display, RowKind::Toggle, 964, "Reduce motion", Origin::Port };
             motion.get = [](const Values& v) { return v.reduceMotion ? 1.0f : 0.0f; };
             motion.set = [](Values& v, float x) { v.reduceMotion = x != 0; };
@@ -957,9 +984,14 @@ namespace {
             std::u32string text;
             float size;
             bool heading;
+            float height() const { return text.empty() ? size * 1.35f : std::max(size * 1.35f, muiLineHeight(size)); }
         };
         std::vector<AboutLine> aboutLines;
         float aboutWidth = -1.0f;
+        float aboutDp = 0.0f;
+        int aboutTheme = -1;
+        int aboutFontScale = 0;
+        unsigned int aboutFontGeneration = 0;
 
         MessageList optionsMessages;
         bool optionsLoaded = false;
@@ -1090,6 +1122,7 @@ namespace {
                 : row.textId == kTextDialogueOptionSize ? kSizeFallbacks[index]
                 : row.textId == kTextBarterLayout       ? kBarterFallbacks[index]
                 : row.textId == kTextBottomTheme        ? kThemeFallbacks[index]
+                : row.textId == kTextTopTheme           ? kThemeFallbacks[index]
                                                         : kFallbacks[std::min(index, 2)];
             return optionCase(muiDecodeGameText(muiText(id, fallback)));
         }
@@ -1124,6 +1157,8 @@ namespace {
         settings.touch.screen_nav = edited.screenNav;
         settings.touch.dialogue_layout = edited.dialogueLayout;
         settings.touch.bottom_theme = edited.bottomTheme;
+        settings.touch.top_theme = edited.topTheme;
+        settings.touch.art_upscale = edited.artUpscale;
         settings.touch.reduce_motion = edited.reduceMotion;
         settings.touch.perf_mode = edited.perfMode ? "saver" : "balanced";
         settings.touch.bottom_dim_seconds = edited.bottomDimSeconds;
@@ -1264,7 +1299,13 @@ namespace {
         MuiRect text = { rect.x, rect.y, rect.w, button.y - ui.dp(8.0f) - rect.y };
         float textWidth = text.w - ui.dp(8.0f);
 
-        if (aboutWidth != textWidth) {
+        int fontScale = ui.surface == MuiSurface::Bottom ? settings.touch.bottom_text_size : 100;
+        if (aboutWidth != textWidth || aboutDp != ui.dp(1.0f) || aboutTheme != muiSurfaceTheme()
+            || aboutFontScale != fontScale || aboutFontGeneration != muiDrawGeneration()) {
+            aboutDp = ui.dp(1.0f);
+            aboutTheme = muiSurfaceTheme();
+            aboutFontScale = fontScale;
+            aboutFontGeneration = muiDrawGeneration();
             aboutWidth = textWidth;
             aboutLines.clear();
             auto add = [&](const std::u32string& value, float size, bool heading) {
@@ -1319,7 +1360,7 @@ namespace {
 
         float height = 0.0f;
         for (const AboutLine& line : aboutLines) {
-            height += line.size * 1.35f;
+            height += line.height();
         }
 
         if (resetScroll) {
@@ -1330,7 +1371,7 @@ namespace {
         muiPushClip(text);
         float y = text.y - offset;
         for (const AboutLine& line : aboutLines) {
-            float lineHeight = line.size * 1.35f;
+            float lineHeight = line.height();
             if (y + lineHeight >= text.y && y <= text.bottom() && !line.text.empty()) {
                 muiDrawTextAligned(line.text, { text.x + ui.dp(4.0f), y, textWidth, lineHeight }, line.size, line.heading ? theme.text : theme.textDim, MuiAlign::Start, MuiAlign::Center);
             }
@@ -1631,13 +1672,20 @@ namespace {
             labelRect = { labelRect.x, rect.y + ui.dp(3.0f), labelRect.w, ui.dp(28.0f) };
         }
         float labelSize = muiFitTextSize(label, labelRect.w - (badge.empty() || badgeBelow ? 0.0f : badgeWidth + ui.dp(6.0f)), ui.dp(14.0f), ui.dp(8.0f));
-        if (row.section == Section::Controls && row.kind != RowKind::Binding) {
-            auto lines = muiWrapText(label, labelRect.w, ui.dp(11.0f));
-            float lineHeight = std::max(ui.dp(12.0f), muiLineHeight(ui.dp(11.0f)));
-            float lineY = labelRect.centerY() - lines.size() * lineHeight / 2.0f;
+        bool controlsLabel = row.section == Section::Controls && row.kind != RowKind::Binding;
+        bool wrapNativeLabel = ui.surface == MuiSurface::Top && muiSurfaceTheme() == 0 && badgeBelow;
+        float wrapSize = ui.dp(11.0f);
+        float wrapHeight = std::max(ui.dp(12.0f), muiLineHeight(wrapSize));
+        std::vector<std::u32string> lines;
+        if (controlsLabel || wrapNativeLabel) {
+            lines = muiWrapText(label, labelRect.w, wrapSize);
+        }
+        if (!lines.empty() && (controlsLabel || lines.size() * wrapHeight <= labelRect.h)) {
+            float lineY = labelRect.centerY() - lines.size() * wrapHeight / 2.0f;
             for (const auto& line : lines) {
-                muiDrawTextAligned(line, { labelRect.x, lineY, labelRect.w, lineHeight }, ui.dp(11.0f), theme.text, MuiAlign::Start, MuiAlign::Center);
-                lineY += lineHeight;
+                float size = muiFitTextSize(line, labelRect.w, wrapSize, ui.dp(8.0f));
+                muiDrawTextAligned(line, { labelRect.x, lineY, labelRect.w, wrapHeight }, size, theme.text, MuiAlign::Start, MuiAlign::Center);
+                lineY += wrapHeight;
             }
         } else {
             muiDrawTextAligned(label, labelRect, labelSize, theme.text, MuiAlign::Start, MuiAlign::Center);

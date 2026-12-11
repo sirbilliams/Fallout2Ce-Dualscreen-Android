@@ -397,8 +397,11 @@ namespace {
             bool active = static_cast<int>(section) == index;
             bool pressed;
             bool tapped = ui.touchable(sections[index].id, tabRect, &pressed);
-            muiFillRoundRect(tabRect, ui.dp(6.0f), pressed ? theme.buttonPressed : (active ? theme.buttonPrimary : theme.button));
-            muiStrokeRoundRect(tabRect, ui.dp(6.0f), ui.dp(1.0f), active || pressed ? theme.accent : theme.buttonBorder);
+            // The Fallout theme: one of the game's buttons, lit when chosen.
+            if (!muiGameTab(ui, tabRect, pressed, active)) {
+                muiFillRoundRect(tabRect, ui.dp(6.0f), pressed ? theme.buttonPressed : (active ? theme.buttonPrimary : theme.button));
+                muiStrokeRoundRect(tabRect, ui.dp(6.0f), ui.dp(1.0f), active || pressed ? theme.accent : theme.buttonBorder);
+            }
             std::u32string label = ceText(sections[index].text, sections[index].fallback);
             float size = muiFitTextSize(label, tabRect.w - ui.dp(10.0f), ui.dp(14.0f), ui.dp(10.0f));
             muiDrawTextAligned(label, tabRect, size, active && !pressed ? theme.buttonPrimaryText : theme.buttonText, MuiAlign::Center, MuiAlign::Center);

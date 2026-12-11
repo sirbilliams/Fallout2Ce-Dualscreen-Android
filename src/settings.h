@@ -389,6 +389,12 @@ struct TouchSettings {
     int cursor_speed = 100;
     // Bottom-screen look: 0 - Fallout (the game's own art and fonts), 1 - classic (drawn from code), 2 - Pip-Boy 2000.
     int bottom_theme = 2;
+    // The same choice for the top screen and for a single screen: 0
+    // Fallout, 1 Classic (the look it always had), 2 Pip-Boy 2000.
+    int top_theme = 1;
+    // Portraits and pictures redrawn at higher resolution by a pixel art
+    // scaler (`artUpscale2x`), the Fallout theme's metal in a finer grain.
+    bool art_upscale = false;
     bool reduce_motion = false;
     std::string perf_mode = "balanced"; // balanced: 60 Hz; saver: 30 Hz.
     int bottom_dim_seconds = 60; // 0 disables idle dimming.

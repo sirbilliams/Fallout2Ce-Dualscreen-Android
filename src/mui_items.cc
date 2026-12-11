@@ -7,6 +7,7 @@
 #include "art.h"
 #include "critter.h"
 #include "item.h"
+#include "mui_gameskin.h"
 #include "mui_icons.h"
 #include "mui_notify.h"
 #include "proto_types.h"
@@ -81,8 +82,11 @@ void muiItemFilterRow(MuiContext& ui, const std::string& id, const MuiRect& rect
         bool active = state->filter == filter;
         MuiColor fill = pressed ? theme.buttonPressed : (active ? theme.buttonPrimary : theme.button);
         MuiColor color = active && !pressed ? theme.buttonPrimaryText : theme.accent;
-        muiFillRoundRect(button, ui.dp(5.0f), fill);
-        muiStrokeRoundRect(button, ui.dp(5.0f), ui.dp(1.0f), active ? theme.accent : theme.buttonBorder);
+        // The Fallout theme: one of the game's buttons, lit when chosen.
+        if (!muiGameTab(ui, button, pressed, active)) {
+            muiFillRoundRect(button, ui.dp(5.0f), fill);
+            muiStrokeRoundRect(button, ui.dp(5.0f), ui.dp(1.0f), active ? theme.accent : theme.buttonBorder);
+        }
 
         float size = std::min(button.w, button.h) * 0.52f;
         muiDrawIcon(kFilterIcons[index], button.centerX(), button.centerY(), size, ui.dp(1.6f), color);
@@ -140,8 +144,17 @@ void muiNotifyPartyMemberOutOfReach(Object* critter)
 void muiDrawItemCell(MuiContext& ui, const MuiRect& rect, Object* item, int quantity, bool pressed)
 {
     const MuiTheme& theme = muiTheme();
-    muiFillRoundRect(rect, ui.dp(5.0f), pressed ? theme.buttonPressed : theme.button);
-    muiStrokeRoundRect(rect, ui.dp(5.0f), ui.dp(1.0f), pressed ? theme.accent : theme.buttonBorder);
+    if (muiSkinFallout() && !muiSkinPipboy()) {
+        // A recessed slot, as the dark list of the game's inventory.
+        themedWell(ui, rect);
+        if (pressed) {
+            muiFillRect(rect, theme.accent.withAlpha(46));
+            muiStrokeRoundRect(rect, ui.dp(5.0f), ui.dp(1.0f), theme.accent);
+        }
+    } else {
+        muiFillRoundRect(rect, ui.dp(5.0f), pressed ? theme.buttonPressed : theme.button);
+        muiStrokeRoundRect(rect, ui.dp(5.0f), ui.dp(1.0f), pressed ? theme.accent : theme.buttonBorder);
+    }
 
     int width;
     int height;

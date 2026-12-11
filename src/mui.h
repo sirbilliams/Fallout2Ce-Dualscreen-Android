@@ -162,6 +162,8 @@ public:
 
     // The screen being built gets input.
     bool interactive() const { return isInteractive; }
+    // Restrict pointer, pad and drag targets while building a clipped list.
+    const MuiRect* inputClip = nullptr;
 
     // 0..1 progress of the screen's appear animation.
     float appear() const;

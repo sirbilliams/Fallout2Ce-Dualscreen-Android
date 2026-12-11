@@ -9,6 +9,7 @@
 #include <string.h>
 
 #include "art.h"
+#include "art_upscale.h"
 #include "color.h"
 #include "db.h"
 #include "debug.h"
@@ -16,6 +17,7 @@
 #include "mui_gameskin.h"
 #include "mui_icons.h"
 #include "mui_skin.h"
+#include "settings.h"
 #include "svga.h"
 
 #ifdef FALLOUT_HD
@@ -96,6 +98,19 @@ namespace {
     // Named FRMs all have the same empty FID. Own the path in the key and
     // include its object type (relative interface path vs full asset path).
     std::map<std::tuple<int, int, std::string>, ArtTexture> gPictureTextures;
+    // The `art_upscale` setting the pictures were made with: a change
+    // drops them all rather than keeping both kinds.
+    bool gPictureUpscale = false;
+
+    void clearPictureTextures()
+    {
+        for (auto& entry : gPictureTextures) {
+            if (entry.second.texture != nullptr) {
+                SDL_DestroyTexture(entry.second.texture);
+            }
+        }
+        gPictureTextures.clear();
+    }
 
     // Line drawings (skilldex pictures) by fid.
     std::map<int, ArtTexture> gLineArtTextures;
@@ -377,12 +392,7 @@ void muiDrawReset()
     }
     gArtTextures.clear();
 
-    for (auto& entry : gPictureTextures) {
-        if (entry.second.texture != nullptr) {
-            SDL_DestroyTexture(entry.second.texture);
-        }
-    }
-    gPictureTextures.clear();
+    clearPictureTextures();
 
     for (auto& entry : gLineArtTextures) {
         if (entry.second.texture != nullptr) {
@@ -811,8 +821,8 @@ static bool uploadHd(ArtTexture& entry, const hd::HdRgba& rgba, int logicalWidth
 }
 #endif
 
-// Converts 8-bit image to texture [entry] (created or reused).
-static bool uploadIndexed(ArtTexture& entry, const unsigned char* data, int width, int height)
+// 8-bit image in the UI palette as ARGB (color 0 transparent).
+static std::vector<Uint32> indexedPixels(const unsigned char* data, int width, int height)
 {
     std::vector<Uint32> pixels(static_cast<size_t>(width) * height);
     for (size_t index = 0; index < pixels.size(); index++) {
@@ -827,6 +837,57 @@ static bool uploadIndexed(ArtTexture& entry, const unsigned char* data, int widt
             pixels[index] = 0xFF000000 | (r << 16) | (g << 8) | b;
         }
     }
+    return pixels;
+}
+
+bool muiArtUpscale()
+{
+    return settings.touch.art_upscale;
+}
+
+// 8-bit image redrawn [factor] (2 or 4) times larger by the pixel art
+// scaler into [entry] (created or reused); its size stays the art's own.
+static bool uploadSharp(ArtTexture& entry, const unsigned char* data, int width, int height, int factor)
+{
+    std::vector<Uint32> pixels = indexedPixels(data, width, height);
+    int scaled = 1;
+    while (scaled < factor) {
+        pixels = artUpscale2x(pixels.data(), width * scaled, height * scaled);
+        scaled *= 2;
+    }
+    int outWidth = width * scaled;
+    int outHeight = height * scaled;
+
+    int textureWidth = 0;
+    int textureHeight = 0;
+    if (entry.texture != nullptr) {
+        SDL_QueryTexture(entry.texture, nullptr, nullptr, &textureWidth, &textureHeight);
+    }
+    if (entry.texture != nullptr && (textureWidth != outWidth || textureHeight != outHeight)) {
+        SDL_DestroyTexture(entry.texture);
+        entry.texture = nullptr;
+    }
+    if (entry.texture == nullptr) {
+        entry.texture = SDL_CreateTexture(gRenderer, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STATIC, outWidth, outHeight);
+        if (entry.texture == nullptr) {
+            return false;
+        }
+        SDL_SetTextureBlendMode(entry.texture, SDL_BLENDMODE_BLEND);
+        SDL_SetTextureScaleMode(entry.texture, SDL_ScaleModeLinear);
+    }
+    // How many texture pixels an art pixel is (`muiDrawTexturePart`).
+    SDL_SetTextureUserData(entry.texture, reinterpret_cast<void*>(static_cast<intptr_t>(scaled)));
+    SDL_UpdateTexture(entry.texture, nullptr, pixels.data(), outWidth * 4);
+    entry.width = width;
+    entry.height = height;
+    entry.paletteVersion = gPaletteVersion;
+    return true;
+}
+
+// Converts 8-bit image to texture [entry] (created or reused).
+static bool uploadIndexed(ArtTexture& entry, const unsigned char* data, int width, int height)
+{
+    std::vector<Uint32> pixels = indexedPixels(data, width, height);
 
     if (entry.texture != nullptr && (entry.width != width || entry.height != height)) {
         SDL_DestroyTexture(entry.texture);
@@ -988,7 +1049,7 @@ SDL_Texture* muiArtTexture(const FrmId& frmId, int frame, int* width, int* heigh
     return entry.texture;
 }
 
-SDL_Texture* muiPictureTexture(const FrmId& frmId, int* width, int* height)
+SDL_Texture* muiPictureTexture(const FrmId& frmId, int* width, int* height, bool sharpen)
 {
     *width = 0;
     *height = 0;
@@ -1002,8 +1063,13 @@ SDL_Texture* muiPictureTexture(const FrmId& frmId, int* width, int* height)
 
     checkPalette();
 
+    if (muiArtUpscale() != gPictureUpscale) {
+        clearPictureTextures();
+        gPictureUpscale = muiArtUpscale();
+    }
+    sharpen = sharpen && muiArtUpscale();
     auto key = std::make_tuple(frmId.fid(), static_cast<int>(frmId.objectType()),
-        path != nullptr ? std::string(path) : std::string());
+        (sharpen ? std::string("sharp:") : std::string()) + (path != nullptr ? std::string(path) : std::string()));
     ArtTexture& entry = gPictureTextures[key];
     if (entry.missing) {
         return nullptr;
@@ -1037,7 +1103,8 @@ SDL_Texture* muiPictureTexture(const FrmId& frmId, int* width, int* height)
         }
     }
 #endif
-    bool uploaded = data != nullptr && artWidth > 0 && artHeight > 0 && uploadIndexed(entry, data, artWidth, artHeight);
+    bool valid = data != nullptr && artWidth > 0 && artHeight > 0;
+    bool uploaded = valid && (sharpen ? uploadSharp(entry, data, artWidth, artHeight, artUpscaleFactor(artWidth, artHeight)) : uploadIndexed(entry, data, artWidth, artHeight));
     if (!uploaded) {
         return nullptr;
     }
@@ -1130,10 +1197,17 @@ void muiDrawTexturePart(SDL_Texture* texture, const SDL_Rect& source, const MuiR
         return;
     }
 
+    // Art redrawn larger (`uploadSharp`): the part in its texture's pixels.
+    SDL_Rect part = source;
+    int scale = static_cast<int>(reinterpret_cast<intptr_t>(SDL_GetTextureUserData(texture)));
+    if (scale > 1) {
+        part = { source.x * scale, source.y * scale, source.w * scale, source.h * scale };
+    }
+
     SDL_SetTextureColorMod(texture, tint.r, tint.g, tint.b);
     SDL_SetTextureAlphaMod(texture, tint.a);
     SDL_FRect dest = { rect.x, rect.y, rect.w, rect.h };
-    SDL_RenderCopyF(gRenderer, texture, &source, &dest);
+    SDL_RenderCopyF(gRenderer, texture, &part, &dest);
 }
 
 void muiDrawTextureCover(SDL_Texture* texture, const MuiRect& rect, MuiColor tint)

@@ -432,8 +432,20 @@ void MuiContext::region(const MuiRect& rect)
     gSurface->frameRegions.push_back(rect);
 }
 
-bool MuiContext::touchable(const std::string& id, const MuiRect& rect, bool* pressed, bool* longPressed)
+bool MuiContext::touchable(const std::string& id, const MuiRect& bounds, bool* pressed, bool* longPressed)
 {
+    MuiRect rect = bounds;
+    if (inputClip != nullptr) {
+        rect.x = std::max(bounds.x, inputClip->x);
+        rect.y = std::max(bounds.y, inputClip->y);
+        rect.w = std::max(0.0f, std::min(bounds.right(), inputClip->right()) - rect.x);
+        rect.h = std::max(0.0f, std::min(bounds.bottom(), inputClip->bottom()) - rect.y);
+    }
+    if (rect.w <= 0.0f || rect.h <= 0.0f) {
+        if (pressed != nullptr) *pressed = false;
+        if (longPressed != nullptr) *longPressed = false;
+        return false;
+    }
     region(rect);
     gSurface->frameWidgets[id] = rect;
 
@@ -469,13 +481,14 @@ bool MuiContext::touchable(const std::string& id, const MuiRect& rect, bool* pre
 
     // Finger may wander a bit outside while pressing.
     float slop = dp(kTheme.touchSlop);
-    bool inside = rect.inset(-slop).contains(gSurface->pointer.x, gSurface->pointer.y);
+    bool inside = rect.inset(-slop).contains(gSurface->pointer.x, gSurface->pointer.y)
+        && (inputClip == nullptr || inputClip->contains(gSurface->pointer.x, gSurface->pointer.y));
 
     if (pressed != nullptr) {
         *pressed = gSurface->pointer.down && inside;
     }
 
-    if (longPressed != nullptr && gSurface->pointer.down && !gSurface->pointer.moved && !gSurface->activeLongPressed
+    if (longPressed != nullptr && inside && gSurface->pointer.down && !gSurface->pointer.moved && !gSurface->activeLongPressed
         && uiTicks() - gSurface->pointer.downTime >= touchLongPressMs()) {
         gSurface->activeLongPressed = true;
         *longPressed = true;
@@ -632,7 +645,8 @@ bool MuiContext::dragSource(const std::string& id, int payload, bool anyDirectio
         return gSurface->drag.source == id;
     }
 
-    if (gSurface->activeId != id || !gSurface->pointer.down || !gSurface->pointer.moved || gSurface->activeLongPressed) {
+    if (gSurface->activeId != id || !gSurface->pointer.down || !gSurface->pointer.moved || gSurface->activeLongPressed
+        || (inputClip != nullptr && !inputClip->contains(gSurface->pointer.x, gSurface->pointer.y))) {
         return false;
     }
 
@@ -663,7 +677,8 @@ bool MuiContext::dragging(int* payload) const
 
 bool MuiContext::dropped(const MuiRect& rect, int* payload)
 {
-    if (!isInteractive || !gSurface->drag.active || !gSurface->pointer.released || !rect.contains(gSurface->pointer.x, gSurface->pointer.y)) {
+    if (!isInteractive || !gSurface->drag.active || !gSurface->pointer.released || !rect.contains(gSurface->pointer.x, gSurface->pointer.y)
+        || (inputClip != nullptr && !inputClip->contains(gSurface->pointer.x, gSurface->pointer.y))) {
         return false;
     }
 
@@ -914,6 +929,10 @@ bool MuiContext::segmented(const std::string& id, const MuiRect& rect, const std
     };
     float room = rect.w - padding * labels.size();
     float size = segmentedSize();
+    if (game && !pipboy) {
+        // The game's lettering as large as the strip's height holds.
+        size = std::max(size, std::min(floorf(rect.h * 0.5f / muiGameRoleHeight(MuiFontRole::Heading, 1.0f) * 4.0f) / 4.0f, 3.0f));
+    }
     if (game && !pipboy) {
         while (size > 1.0f && totalWidth(size) > room) {
             size -= 0.25f;

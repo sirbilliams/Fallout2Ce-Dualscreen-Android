@@ -331,6 +331,9 @@
 {961}{}{Fallout}
 {962}{}{Classic}
 {963}{}{Pip-Boy 2000}
+{975}{}{Top screen theme}
+{976}{}{Sharpen the game's art}
+{977}{}{Portraits and pictures redrawn at higher resolution, the Fallout theme's metal in a finer grain}
 
 // Short derived-stat labels for the bottom screen.
 {928}{}{AC}

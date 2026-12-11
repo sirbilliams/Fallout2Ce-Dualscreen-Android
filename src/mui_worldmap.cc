@@ -666,7 +666,7 @@ namespace {
 
         int width;
         int height;
-        SDL_Texture* texture = muiPictureTexture(FrmId(view.pictureFid), &width, &height);
+        SDL_Texture* texture = muiPictureTexture(FrmId(view.pictureFid), &width, &height, true);
         MuiRect picture = content;
         float scale = 1.0f;
         if (texture != nullptr && width > 0 && height > 0) {

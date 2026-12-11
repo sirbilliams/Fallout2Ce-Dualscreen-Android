@@ -1,5 +1,6 @@
 #include "dev_autotest.h"
 #include "mui.h"
+#include "mui_gameskin.h"
 #include "mui_screens.h"
 
 #include <stdio.h>
@@ -110,9 +111,9 @@ namespace {
         int width;
         int height;
         int left = 0;
-        SDL_Texture* texture = muiPictureTexture(InterfaceFrmId("HR_MAINMENU.FRM"), &width, &height);
+        SDL_Texture* texture = muiPictureTexture(InterfaceFrmId("HR_MAINMENU.FRM"), &width, &height, true);
         if (texture == nullptr) {
-            texture = muiPictureTexture(FrmId(InterfaceFrameId::MainMenuBackgroundImage), &width, &height);
+            texture = muiPictureTexture(FrmId(InterfaceFrameId::MainMenuBackgroundImage), &width, &height, true);
             left = kVanillaArtLeft;
         }
         if (texture == nullptr || height <= 0 || width <= left) {
@@ -152,12 +153,23 @@ namespace {
             if (ui.touchable("mainmenu.continue", rect, &pressed)) {
                 choice = MAIN_MENU_CONTINUE;
             }
-            muiFillRoundRect(rect, ui.dp(theme.radius), pressed ? theme.buttonPressed : theme.buttonPrimary);
+            // The Fallout theme: the game's button and lettering, red as
+            // the column's main action; elsewhere a filled plate.
+            bool gameButton = muiSkinFallout() && !muiSkinPipboy();
+            if (gameButton) {
+                themedButton(ui, rect, pressed, true);
+            } else {
+                muiFillRoundRect(rect, ui.dp(theme.radius), pressed ? theme.buttonPressed : theme.buttonPrimary);
+            }
             MuiColor text = pressed ? theme.buttonText : theme.buttonPrimaryText;
             MuiRect title = { rect.x + ui.dp(12.0f), rect.y + ui.dp(6.0f), rect.w - ui.dp(24.0f), rect.h * 0.55f - ui.dp(6.0f) };
             MuiRect place = { title.x, title.bottom(), title.w, rect.bottom() - title.bottom() - ui.dp(6.0f) };
             std::u32string label = muiDecodeGameText(muiText(kTextContinue, "Continue"));
-            muiDrawTextAligned(label, title, ui.dp(theme.buttonTextSize), text, MuiAlign::Center, MuiAlign::Center);
+            if (gameButton) {
+                muiGameButtonLabel(ui, title, label, text);
+            } else {
+                muiDrawTextAligned(label, title, ui.dp(theme.buttonTextSize), text, MuiAlign::Center, MuiAlign::Center);
+            }
             if (!continuePlace.empty()) {
                 muiDrawTextAligned(continuePlace, place, muiFitTextSize(continuePlace, place.w, ui.dp(11.0f), ui.dp(9.0f)), text.withAlpha(200), MuiAlign::Center, MuiAlign::Center);
             }

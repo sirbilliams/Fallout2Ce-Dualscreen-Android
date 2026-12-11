@@ -1,4 +1,5 @@
 #include "mui.h"
+#include "mui_gameskin.h"
 #include "mui_screens.h"
 #include "mui_skin.h"
 
@@ -292,7 +293,7 @@ namespace {
         }
 
         float gap = ui.dp(10.0f);
-        float tabsHeight = ui.dp(36.0f);
+        float tabsHeight = ui.dp(muiSurfaceTheme() == 0 ? 44.0f : 36.0f);
         float minBio = ui.dp(80.0f);
 
         // The picture as wide as fits over the biography's least room.
@@ -312,6 +313,7 @@ namespace {
             show(selected);
         }
 
+        if (devAutotestIsEnabled()) ui.mark("selector.card." + std::to_string(current), picture);
         buildPicture(ui, picture);
         buildBio(ui, bioRect);
 
@@ -338,7 +340,7 @@ namespace {
         } else {
             int width;
             int height;
-            SDL_Texture* texture = muiPictureTexture(FrmId(premadeCharacterFace(current)), &width, &height);
+            SDL_Texture* texture = muiPictureTexture(FrmId(premadeCharacterFace(current)), &width, &height, true);
             if (texture != nullptr && width > kPortraitEdge * 2 && height > kPortraitEdge * 2) {
                 SDL_Rect source = { kPortraitEdge, kPortraitEdge, width - kPortraitEdge * 2, height - kPortraitEdge * 2 };
                 muiDrawTexturePart(texture, source, muiFitRect(rect, static_cast<float>(source.w), static_cast<float>(source.h)));
@@ -366,30 +368,44 @@ namespace {
         }
     }
 
-    void CharacterSelectorScreen::buildBio(MuiContext& ui, const MuiRect& rect)
+    void CharacterSelectorScreen::buildBio(MuiContext& ui, const MuiRect& area)
     {
         const MuiTheme& theme = muiTheme();
-        float size = ui.dp(12.0f);
-        float lineHeight = muiLineHeight(size);
+        bool fallout = muiSurfaceTheme() == 0;
+        if (fallout) muiSkinWell(ui, area);
+        MuiRect rect = fallout ? area.inset(ui.dp(10.0f)) : area;
 
-        std::vector<std::u32string> lines;
-        size_t start = 0;
-        while (start <= bio.size()) {
-            size_t end = bio.find(U'\n', start);
-            std::u32string paragraph = bio.substr(start, end == std::u32string::npos ? std::u32string::npos : end - start);
-            for (const std::u32string& line : muiWrapText(paragraph, rect.w, size)) {
-                lines.push_back(line);
+        // As large as the panel holds the whole story at (18 dp down to
+        // 12; below that it scrolls).
+        auto wrap = [&](float size) {
+            std::vector<std::u32string> wrapped;
+            size_t start = 0;
+            while (start <= bio.size()) {
+                size_t end = bio.find(U'\n', start);
+                std::u32string paragraph = bio.substr(start, end == std::u32string::npos ? std::u32string::npos : end - start);
+                for (const std::u32string& line : muiWrapText(paragraph, rect.w, size)) {
+                    wrapped.push_back(line);
+                }
+                if (end == std::u32string::npos) {
+                    break;
+                }
+                start = end + 1;
             }
-            if (end == std::u32string::npos) {
-                break;
-            }
-            start = end + 1;
+            return wrapped;
+        };
+        float size = ui.dp(fallout ? 18.0f : 12.0f);
+        std::vector<std::u32string> lines = wrap(size);
+        while (size > ui.dp(12.0f) && (bioTitle.empty() ? 0.0f : muiLineHeight(size) * 1.3f) + lines.size() * muiLineHeight(size) > rect.h) {
+            size -= ui.dp(1.0f);
+            lines = wrap(size);
         }
+        float lineHeight = muiLineHeight(size);
 
         float titleHeight = bioTitle.empty() ? 0.0f : lineHeight * 1.3f;
         float contentHeight = titleHeight + lines.size() * lineHeight;
         if (resetBioScroll) {
             ui.setScroll("selector.bio", 0.0f);
+            ui.setScroll("selector.stats", 0.0f);
             resetBioScroll = false;
         }
         float offset = ui.scroll("selector.bio", rect, contentHeight);
@@ -401,76 +417,152 @@ namespace {
             y += titleHeight;
         }
         for (const std::u32string& line : lines) {
-            muiDrawText(line, rect.x, y, size, theme.textDim);
+            muiDrawText(line, rect.x, y, size, fallout ? theme.text : theme.textDim);
             y += lineHeight;
         }
         muiPopClip();
     }
 
-    void CharacterSelectorScreen::buildStats(MuiContext& ui, const MuiRect& rect)
+    void CharacterSelectorScreen::buildStats(MuiContext& ui, const MuiRect& area)
     {
         const MuiTheme& theme = muiTheme();
+        bool fallout = muiSurfaceTheme() == 0;
+        if (fallout) muiSkinWell(ui, area);
+        MuiRect rect = fallout ? area.inset(ui.dp(10.0f)) : area;
         float size = ui.dp(12.0f);
         float rowHeight = ui.dp(19.0f);
+        if (fallout) {
+            // Rows as tall as the panel holds them all: the stats, a header
+            // and the skills, a gap, the traits' header and line.
+            float rows = std::max(8.0f, 5.0f + static_cast<float>(std::max<size_t>(stats.skills.size(), 1))) + 2.5f;
+            rowHeight = std::clamp(rect.h / rows, ui.dp(19.0f), ui.dp(34.0f));
+            size = rowHeight * 0.62f;
+        }
+        float headerSize = fallout ? size * 0.8f : ui.dp(10.0f);
         float columnGap = ui.dp(14.0f);
         float columnWidth = (rect.w - columnGap) / 2.0f;
         bool custom = isCustom();
 
-        auto row = [&](float x, float y, const std::u32string& label, const std::u32string& value, MuiColor valueColor) {
-            MuiRect line = { x, y, columnWidth, rowHeight };
-            float labelSize = muiFitTextSize(label, columnWidth * 0.7f, size, ui.dp(9.0f));
-            muiDrawTextAligned(label, line, labelSize, theme.text, MuiAlign::Start, MuiAlign::Center);
-            muiDrawTextAligned(value, line, size, valueColor, MuiAlign::End, MuiAlign::Center);
+        struct TextRun {
+            std::u32string text;
+            MuiRect line;
+            float size;
+            MuiColor color;
+            MuiAlign horizontal;
+            MuiAlign vertical;
+        };
+        std::vector<TextRun> runs;
+        auto add = [&](const std::u32string& text, MuiRect line, float fontSize, MuiColor color,
+                       MuiAlign horizontal = MuiAlign::Start, MuiAlign vertical = MuiAlign::Center) {
+            runs.push_back({ text, line, fontSize, color, horizontal, vertical });
         };
 
+        // Wrapped rows can grow independently in either column. Fit long
+        // single words too, as word wrapping alone cannot shorten a word.
+        auto wrapped = [&](const std::u32string& text, float x, float& y, float width, float fontSize, MuiColor color, MuiAlign align) {
+            for (const auto& line : muiWrapText(text, width, fontSize)) {
+                float fitted = muiFitTextSize(line, width, fontSize, ui.dp(6.0f));
+                float height = std::max(rowHeight, muiLineHeight(fitted));
+                add(line, { x, y, width, height }, fitted, color, align);
+                y += height;
+            }
+        };
+
+        // In the Fallout theme, every stat and skill row uses one shared font
+        // size so neighboring rows never jump between 1x and 2x bitmap scales.
+        static const char* const kSpecialFallbacks[] = { "ST", "PE", "EN", "CH", "IN", "AG", "LK" };
+        float unifiedRowSize = size;
+        if (fallout) {
+            float gap = ui.dp(4.0f);
+            auto fitPair = [&](const std::u32string& label, const std::u32string& value) {
+                while (unifiedRowSize > ui.dp(9.0f)
+                    && muiTextWidth(label, unifiedRowSize) + gap + muiTextWidth(value, unifiedRowSize) > columnWidth) {
+                    unifiedRowSize = std::max(ui.dp(9.0f), unifiedRowSize - 0.5f);
+                }
+            };
+            for (int stat = 0; stat < 7; stat++) {
+                std::u32string label = muiDecodeGameText(muiText(kTextSpecialFirst + stat, kSpecialFallbacks[stat])) + U" " + number(stats.special[stat]);
+                fitPair(label, muiDecodeGameText(statGetValueDescription(stats.special[stat])));
+            }
+            if (custom) {
+                char points[16];
+                snprintf(points, sizeof(points), "+%d", stats.freePoints);
+                fitPair(muiDecodeGameText(muiText(kTextPoints, "Points")), muiDecodeUtf8(points));
+            }
+            fitPair(messageText(kMessageHitPoints), number(stats.hitPoints));
+            fitPair(muiDecodeGameText(statGetName(STAT_ARMOR_CLASS)), number(stats.armorClass));
+            fitPair(messageText(kMessageActionPoints), number(stats.actionPoints));
+            fitPair(muiDecodeGameText(statGetName(STAT_MELEE_DAMAGE)), number(stats.meleeDamage));
+            for (const auto& skill : stats.skills) {
+                fitPair(skill.first, number(skill.second) + U"%");
+            }
+        }
+
+        auto row = [&](float x, float& y, const std::u32string& label, const std::u32string& value, MuiColor valueColor, bool points = false) {
+            MuiRect line = { x, y, columnWidth, rowHeight };
+            MuiColor labelColor = points ? kPoints : theme.text;
+            if (!fallout) {
+                float labelSize = points ? size : muiFitTextSize(label, columnWidth * 0.7f, size, ui.dp(9.0f));
+                add(label, line, labelSize, labelColor);
+                add(value, line, size, valueColor, MuiAlign::End);
+                y += rowHeight;
+                return;
+            }
+            float gap = ui.dp(4.0f);
+            float fontSize = unifiedRowSize;
+            float valueWidth = muiTextWidth(value, fontSize);
+            float labelWidth = columnWidth - gap - valueWidth;
+            if (muiTextWidth(label, fontSize) <= labelWidth) {
+                float height = std::max(rowHeight, muiLineHeight(fontSize));
+                add(label, { x, y, labelWidth, height }, fontSize, labelColor);
+                add(value, { x + columnWidth - valueWidth, y, valueWidth, height }, fontSize, valueColor, MuiAlign::End);
+                y += height;
+            } else {
+                wrapped(label, x, y, columnWidth, fontSize, labelColor, MuiAlign::Start);
+                wrapped(value, x, y, columnWidth, fontSize, valueColor, MuiAlign::End);
+            }
+        };
         auto header = [&](float x, float y, const std::u32string& text) {
-            muiDrawTextAligned(text, { x, y, columnWidth, rowHeight }, ui.dp(10.0f), theme.textDim, MuiAlign::Start, MuiAlign::End);
+            add(text, { x, y, columnWidth, rowHeight }, headerSize, theme.textDim, MuiAlign::Start, MuiAlign::End);
         };
 
         // SPECIAL: short names with the value, the game's word for it.
-        static const char* const kSpecialFallbacks[] = { "ST", "PE", "EN", "CH", "IN", "AG", "LK" };
         float y = rect.y;
         for (int stat = 0; stat < 7; stat++) {
             std::u32string label = muiDecodeGameText(muiText(kTextSpecialFirst + stat, kSpecialFallbacks[stat])) + U" " + number(stats.special[stat]);
             row(rect.x, y, label, muiDecodeGameText(statGetValueDescription(stats.special[stat])), theme.textDim);
-            y += rowHeight;
         }
         if (custom) {
             char points[16];
             snprintf(points, sizeof(points), "+%d", stats.freePoints);
-            MuiRect line = { rect.x, y, columnWidth, rowHeight };
-            muiDrawTextAligned(muiDecodeGameText(muiText(kTextPoints, "Points")), line, size, kPoints, MuiAlign::Start, MuiAlign::Center);
-            muiDrawTextAligned(muiDecodeUtf8(points), line, size, kPoints, MuiAlign::End, MuiAlign::Center);
+            row(rect.x, y, muiDecodeGameText(muiText(kTextPoints, "Points")), muiDecodeUtf8(points), kPoints, true);
         }
+        float leftBottom = y;
 
         // Derived stats, tagged skills.
         float x = rect.x + columnWidth + columnGap;
         y = rect.y;
         row(x, y, messageText(kMessageHitPoints), number(stats.hitPoints), theme.text);
-        y += rowHeight;
         row(x, y, muiDecodeGameText(statGetName(STAT_ARMOR_CLASS)), number(stats.armorClass), theme.text);
-        y += rowHeight;
         row(x, y, messageText(kMessageActionPoints), number(stats.actionPoints), theme.text);
-        y += rowHeight;
         row(x, y, muiDecodeGameText(statGetName(STAT_MELEE_DAMAGE)), number(stats.meleeDamage), theme.text);
-        y += rowHeight;
 
         header(x, y, muiDecodeGameText(muiText(kTextSkills, "Skills")));
         y += rowHeight;
         if (stats.skills.empty()) {
             char text[64];
             snprintf(text, sizeof(text), muiText(kTextTagSkills, "tag %d"), DEFAULT_TAGGED_SKILLS);
-            muiDrawTextAligned(muiDecodeGameText(text), { x, y, columnWidth, rowHeight }, size, theme.textDim, MuiAlign::Start, MuiAlign::Center);
+            add(muiDecodeGameText(text), { x, y, columnWidth, rowHeight }, size, theme.textDim);
+            if (fallout) y += rowHeight;
         }
         for (const auto& skill : stats.skills) {
             row(x, y, skill.first, number(skill.second) + U"%", theme.text);
-            y += rowHeight;
         }
 
         // Traits under both columns.
-        y = std::max(rect.y + rowHeight * 8.0f, y) + ui.dp(4.0f);
+        y = std::max(fallout ? leftBottom : rect.y + rowHeight * 8.0f, y) + ui.dp(4.0f);
         MuiRect traitsHeader = { rect.x, y, rect.w, rowHeight };
-        muiDrawTextAligned(muiDecodeGameText(muiText(kTextTraits, "Traits")), traitsHeader, ui.dp(10.0f), theme.textDim, MuiAlign::Start, MuiAlign::End);
+        add(muiDecodeGameText(muiText(kTextTraits, "Traits")), traitsHeader, headerSize, theme.textDim, MuiAlign::Start, MuiAlign::End);
         y += rowHeight;
         std::u32string traits;
         if (stats.traits.empty()) {
@@ -484,8 +576,27 @@ namespace {
             }
             traits += trait;
         }
-        MuiRect traitsRect = { rect.x, y, rect.w, rowHeight };
-        muiDrawTextAligned(traits, traitsRect, muiFitTextSize(traits, rect.w, size, ui.dp(9.0f)), stats.traits.empty() ? theme.textDim : theme.text, MuiAlign::Start, MuiAlign::Center);
+        MuiColor traitsColor = stats.traits.empty() ? theme.textDim : theme.text;
+        if (fallout) {
+            wrapped(traits, rect.x, y, rect.w, size, traitsColor, MuiAlign::Start);
+        } else {
+            add(traits, { rect.x, y, rect.w, rowHeight }, muiFitTextSize(traits, rect.w, size, ui.dp(9.0f)), traitsColor);
+        }
+
+        float offset = 0.0f;
+        if (fallout) {
+            offset = ui.scroll("selector.stats", rect, y - rect.y);
+            muiPushClip(rect);
+        }
+        bool checkFit = fallout && devAutotestIsEnabled();
+        for (auto& run : runs) {
+            if (checkFit && muiTextWidth(run.text, run.size) > run.line.w + 0.5f) {
+                ui.mark("selector.stats.overflow", run.line);
+            }
+            run.line.y -= offset;
+            muiDrawTextAligned(run.text, run.line, run.size, run.color, run.horizontal, run.vertical);
+        }
+        if (fallout) muiPopClip();
     }
 
     void CharacterSelectorScreen::buildButtons(MuiContext& ui, const MuiRect& rect)
