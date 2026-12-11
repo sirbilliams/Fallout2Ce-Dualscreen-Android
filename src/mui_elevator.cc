@@ -50,8 +50,13 @@ namespace {
         explicit ElevatorScreen(const MuiElevatorView& view);
 
         bool hidesHud() override { return true; }
-        // Dual-screen devices: the bottom screen, the world stays on top.
-        MuiSurface surface() override { return muiGameScreenSurface(); }
+        // Dual-screen devices: the screen its placement setting picked when it opened.
+        MuiSurface surface() override { return muiPlacedSurface(this); }
+        bool gamePlacement(MuiGameScreen* which) override
+        {
+            *which = MuiGameScreen::Elevator;
+            return true;
+        }
         void build(MuiContext& ui) override;
         void back() override;
         void key(int keyCode) override;

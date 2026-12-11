@@ -51,6 +51,12 @@ jobs:
           cmake --build build-desktop -j"$(nproc)" --target touch_gesture_test
           ctest --test-dir build-desktop -R "^touch_gesture_test$" --output-on-failure
 
+      - name: Unit test (screen placement)
+        run: |
+          cmake --build build-desktop -j"$(nproc)" --target mui_placement_test
+          cmake --build build-desktop -j"$(nproc)" --target mui_creation_layout_test
+          ctest --test-dir build-desktop -R "^mui_(placement|creation_layout)_test$" --output-on-failure
+
       - name: Unit test (mod list)
         run: |
           cmake --build build-desktop -j"$(nproc)" --target mod_list_test

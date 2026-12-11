@@ -387,6 +387,22 @@ struct TouchSettings {
     int touch_hold_ms = 0;
     // Cursor speed (stick and touchpad), percent.
     int cursor_speed = 100;
+    // Which screen each game screen opens on while the bottom screen is in
+    // use: 0 - the bottom screen, 1 - the top one (docs/screen-placement.md).
+    int place_creation = 0;
+    // Character creation on the top screen with dual screen on: 0 - the
+    // editor on top and the picture card on the bottom, 1 - the whole sheet
+    // on top and the editing on the bottom (docs/screen-placement.md).
+    int creation_layout = 0;
+    int place_character = 0;
+    int place_inventory = 0;
+    int place_pipboy = 0;
+    int place_automap = 0;
+    int place_loot = 0;
+    int place_worldmap = 0;
+    int place_elevator = 0;
+    int place_loadsave = 0;
+    int place_preferences = 0;
     // Bottom-screen look: 0 - Fallout (the game's own art and fonts), 1 - classic (drawn from code), 2 - Pip-Boy 2000.
     int bottom_theme = 2;
     bool reduce_motion = false;

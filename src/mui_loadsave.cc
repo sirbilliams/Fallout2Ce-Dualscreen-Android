@@ -150,7 +150,12 @@ namespace {
     public:
         LoadSaveScreen(bool save, bool mainMenu);
 
-        MuiSurface surface() override { return muiGameScreenSurface(); }
+        MuiSurface surface() override { return muiPlacedSurface(this); }
+        bool gamePlacement(MuiGameScreen* which) override
+        {
+            *which = MuiGameScreen::LoadSave;
+            return true;
+        }
         bool coversScreen() override { return true; }
         void build(MuiContext& ui) override;
         void back() override;

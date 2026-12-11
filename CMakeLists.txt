@@ -388,6 +388,11 @@ set(FALLOUT_PLATFORM_SOURCES
     "src/hud_layout.h"
     "src/mui.cc"
     "src/mui.h"
+    "src/mui_placement.cc"
+    "src/mui_creation_layout.cc"
+    "src/mui_creation_layout.h"
+    "src/mui_placement.h"
+    "src/mui_surface.h"
     "src/mui_dialog.cc"
     "src/mui_action_list.cc"
     "src/mui_automap.cc"
@@ -997,6 +1002,10 @@ if(UNIX AND NOT ANDROID AND NOT IOS AND NOT CMAKE_SYSTEM_NAME MATCHES "Emscripte
     target_include_directories(touch_gesture_test PRIVATE ${SDL2_INCLUDE_DIRS} ${ZLIB_INCLUDE_DIRS})
     # SDL headers also come with the SDL target when the include variable is empty.
     target_link_libraries(touch_gesture_test ${SDL2_LIBRARIES})
+    ce_add_test(mui_placement_test "src/mui_placement.cc")
+    ce_add_test(mui_creation_layout_test "src/mui_creation_layout.cc")
+    target_include_directories(mui_placement_test PRIVATE ${SDL2_INCLUDE_DIRS} ${ZLIB_INCLUDE_DIRS})
+    target_link_libraries(mui_placement_test ${SDL2_LIBRARIES})
     ce_add_test(sfall_arrays_test "src/sfall_arrays.cc" "src/sfall_global_vars.cc" "src/sfall_ext.cc")
     target_include_directories(sfall_arrays_test PRIVATE ${SDL2_INCLUDE_DIRS} ${ZLIB_INCLUDE_DIRS})
     target_link_libraries(sfall_arrays_test ${SDL2_LIBRARIES})

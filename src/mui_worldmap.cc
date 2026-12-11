@@ -60,7 +60,12 @@ namespace {
     public:
         WorldmapScreen() { modal = true; }
 
-        MuiSurface surface() override { return muiGameScreenSurface(); }
+        MuiSurface surface() override { return muiPlacedSurface(this); }
+        bool gamePlacement(MuiGameScreen* which) override
+        {
+            *which = MuiGameScreen::WorldMap;
+            return true;
+        }
         bool coversScreen() override { return true; }
         bool hidesHud() override { return true; }
         void build(MuiContext& ui) override;
@@ -639,7 +644,12 @@ namespace {
             modal = true;
         }
 
-        MuiSurface surface() override { return muiGameScreenSurface(); }
+        MuiSurface surface() override { return muiPlacedSurface(this); }
+        bool gamePlacement(MuiGameScreen* which) override
+        {
+            *which = MuiGameScreen::WorldMap;
+            return true;
+        }
         bool coversScreen() override { return true; }
         bool hidesHud() override { return true; }
         void build(MuiContext& ui) override;

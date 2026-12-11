@@ -12,6 +12,8 @@
 #include "combat_defs.h"
 #include "hud_layout.h"
 #include "mui_draw.h"
+#include "mui_placement.h"
+#include "mui_surface.h"
 #include "obj_types.h"
 #include "touch.h"
 
@@ -83,16 +85,6 @@ enum class MuiButtonStyle {
 
 class MuiContext;
 
-// The device's screens the mobile UI draws on: the game's (Top) and, on
-// dual-screen devices (AYN Thor), the bottom screen (bottom_screen.h).
-// Without a bottom screen everything is on Top, as on any phone.
-enum class MuiSurface {
-    Top,
-    Bottom,
-};
-
-constexpr int kMuiSurfaceCount = 2;
-
 // Touch device id of the bottom screen's fingers: BottomScreen.java's touches
 // come into the game's event queue as SDL finger events with it
 // (bottom_screen.cc), so they reach the bottom surface only, never the map.
@@ -101,9 +93,21 @@ constexpr SDL_TouchID kMuiBottomTouchId = 0x7B07B07B;
 // The bottom screen is there and in use (`[touch] dual_screen`).
 bool muiBottomActive();
 
-// Where the game's own screens (inventory, character, Pip-Boy, map, loot,
-// barter...) go: the bottom screen while it's active, the top otherwise.
-MuiSurface muiGameScreenSurface();
+// Where the game's own screens (inventory, character, Pip-Boy, map, loot...)
+// go: the screen their placement setting asks for while the bottom screen is
+// active, the top otherwise (mui_placement.h).
+MuiSurface muiGameScreenSurface(MuiGameScreen screen);
+
+class MuiScreen;
+
+// Takes the placement setting of a game screen as it opens (`muiPush` does
+// it, screens kept pushed while closed call it when they open). A setting
+// changed meanwhile moves it the next time it opens.
+void muiPlaceGameScreen(MuiScreen* screen);
+
+// The surface of a placed game screen: where it opened while the bottom
+// screen is in use, the top otherwise.
+MuiSurface muiPlacedSurface(MuiScreen* screen);
 
 // View of content moved and zoomed by fingers (`MuiContext::panZoom`):
 // content point at the view's center, output pixels per content unit.
@@ -145,8 +149,29 @@ public:
     // The screen of the device it is drawn on and takes touches from.
     virtual MuiSurface surface() { return MuiSurface::Top; }
 
+    // Takes every touch of its surface (`modal`, or a modality that changes
+    // with the screen's layout).
+    virtual bool isModal() { return modal; }
+
+    // Draws only, nothing on it takes input (barter's head on the top screen
+    // while barter runs on the bottom one). Pickers don't open over it.
+    virtual bool onlyShows() { return false; }
+
+    // A game screen with a placement setting (mui_placement.h): sets [which]
+    // and returns true. Its `surface` is `muiPlacedSurface`.
+    virtual bool gamePlacement(MuiGameScreen* which) { return false; }
+    bool placedGameScreen()
+    {
+        MuiGameScreen which;
+        return gamePlacement(&which);
+    }
+
     bool modal = true;
     bool finished = false;
+    // A manual focus switch belongs to this modal for its lifetime.
+    bool padFocusOtherSurface = false;
+    // Where a placed game screen opened (`muiPlaceGameScreen`).
+    MuiSurface placedOn = MuiSurface::Bottom;
 
     // Set when pushed, for appear animations.
     unsigned int openTime = 0;
@@ -275,6 +300,11 @@ const char* muiText(int id, const char* fallback);
 
 void muiPush(MuiScreen* screen);
 void muiRemove(MuiScreen* screen);
+// The topmost active modal screen, nullptr when there's none.
+MuiScreen* muiTopmostModal();
+// The same of the ones taking input (not `onlyShows`): the screen a picker
+// asked for now opens from.
+MuiScreen* muiTopmostInputModal();
 // The surface being built (the top outside of building).
 MuiSurface muiCurrentSurface();
 
@@ -310,6 +340,12 @@ MuiSurface muiHudSurface();
 // An active modal screen on the bottom screen: the game shows a screen there
 // and the world on top is frozen (the game's own loop runs the screen).
 bool muiBottomHoldsGame();
+
+// A game screen placed on the top screen is open (mui_placement.h), no modal
+// screen on the bottom one while it is in use. The bottom's dashboard is
+// dimmed and posts no commands meanwhile. Other screens on top (the game
+// menu, dialog boxes, the action menu, dialogue) leave the dashboard alone.
+bool muiTopHoldsGame();
 
 // Runs game input and rendering until [screen] is finished (synchronous flows
 // like dialog boxes). Esc / Android back call `MuiScreen::back`.

@@ -53,8 +53,13 @@ namespace {
     // `lootQueueAction`).
     class LootScreen : public MuiScreen {
     public:
-        // Dual-screen devices: the bottom screen, the world stays on top.
-        MuiSurface surface() override { return muiGameScreenSurface(); }
+        // Dual-screen devices: the screen its placement setting picked when it opened.
+        MuiSurface surface() override { return muiPlacedSurface(this); }
+        bool gamePlacement(MuiGameScreen* which) override
+        {
+            *which = MuiGameScreen::Loot;
+            return true;
+        }
         LootScreen()
         {
             modal = true;
@@ -67,6 +72,9 @@ namespace {
             LootView view;
             bool active = muiIsEnabled() && lootGetView(&view);
             if (active && !wasActive) {
+                // Kept pushed while closed: placed as it opens.
+                muiPlaceGameScreen(this);
+                padFocusOtherSurface = false;
                 previews[SIDE_LEFT].clear();
                 previews[SIDE_RIGHT].clear();
                 filters[SIDE_LEFT] = MuiItemFilterState();
