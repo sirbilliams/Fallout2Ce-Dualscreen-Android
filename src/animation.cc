@@ -36,6 +36,8 @@
 #include "scripts.h"
 #include "settings.h"
 #include "stat.h"
+#include "stick_move.h"
+#include "stick_steering.h"
 #include "svga.h"
 #include "text_object.h"
 #include "tile.h"
@@ -85,6 +87,7 @@ enum AnimationKind : int {
     // New animation to update both light distance and intensity. Required to
     // impement Sfall's explosion light effects without resorting to hackery.
     ANIM_KIND_SET_LIGHT_INTENSITY,
+    ANIM_KIND_STICK_MOVE,
 };
 
 static bool animationKindIsCallback(AnimationKind kind)
@@ -178,6 +181,9 @@ typedef enum AnimationSadFlags {
 
     // Specifies that the animation should never end.
     ANIM_SAD_FOREVER = 0x80,
+
+    // An explicit path supplied by the controller. A blocked step ends it.
+    ANIM_SAD_STICK_MOVE = 0x100,
 } AnimationSadFlags;
 
 typedef struct AnimationDescription {
@@ -193,6 +199,12 @@ typedef struct AnimationDescription {
     union {
         // - ANIM_KIND_MOVE_TO_OBJECT
         Object* destination;
+
+        // - ANIM_KIND_STICK_MOVE
+        struct {
+            unsigned char rotations[kStickMaxLookahead];
+            int count;
+        } stickPath;
 
         // - ANIM_KIND_CALLBACK
         void* param1;
@@ -334,7 +346,8 @@ static int _idist(int a1, int a2, int a3, int a4);
 static int _tile_idistance(int tile1, int tile2);
 static int animateMoveObjectToObject(Object* from, Object* to, int actionPoints, AnimationType anim, int animationSequenceIndex);
 static int animateMoveObjectToTile(Object* obj, int tile, int elev, int actionPoints, AnimationType anim, int animationSequenceIndex);
-static int _anim_move(Object* obj, int tile, int elev, int a3, AnimationType anim, int a5, int animationSequenceIndex);
+static int _anim_move(Object* obj, int tile, int elev, int a3, AnimationType anim, int a5, int animationSequenceIndex,
+    const unsigned char* stickPath = nullptr, int stickPathLength = 0);
 static int animateMoveObjectToTileStraight(Object* obj, int tile, int elevation, AnimationType anim, int animationSequenceIndex, int flags);
 static int _anim_move_on_stairs(Object* obj, int tile, int elevation, AnimationType anim, int animationSequenceIndex);
 static int _check_for_falling(Object* obj, AnimationType anim, int a3);
@@ -1458,6 +1471,11 @@ static int animationRunSequence(int animationSequenceIndex)
         case ANIM_KIND_MOVE_TO_TILE:
             rc = animateMoveObjectToTile(animationDescription->owner, animationDescription->tile, animationDescription->elevation, animationDescription->actionPoints, animationDescription->anim, animationSequenceIndex);
             break;
+        case ANIM_KIND_STICK_MOVE:
+            rc = _anim_move(animationDescription->owner, animationDescription->tile, animationDescription->elevation,
+                -1, animationDescription->anim, 0, animationSequenceIndex,
+                animationDescription->stickPath.rotations, animationDescription->stickPath.count);
+            break;
         case ANIM_KIND_MOVE_TO_TILE_STRAIGHT:
             rc = animateMoveObjectToTileStraight(animationDescription->owner, animationDescription->tile, animationDescription->elevation, animationDescription->anim, animationSequenceIndex, 0);
             break;
@@ -2491,7 +2509,8 @@ static int animateMoveObjectToTile(Object* obj, int tile, int elev, int actionPo
 }
 
 // 0x416DFC
-static int _anim_move(Object* obj, int tile, int elev, int a3, AnimationType anim, int a5, int animationSequenceIndex)
+static int _anim_move(Object* obj, int tile, int elev, int a3, AnimationType anim, int a5, int animationSequenceIndex,
+    const unsigned char* stickPath, int stickPathLength)
 {
     if (gAnimationCurrentSad == ANIMATION_SAD_LIST_CAPACITY) {
         return -1;
@@ -2514,7 +2533,13 @@ static int _anim_move(Object* obj, int tile, int elev, int a3, AnimationType ani
     sad->animationSequenceIndex = animationSequenceIndex;
     sad->anim = anim;
 
-    sad->length = _make_path(obj, obj->tile, tile, sad->rotations, a5);
+    if (stickPath != nullptr) {
+        sad->flags |= ANIM_SAD_STICK_MOVE;
+        sad->length = stickPathLength;
+        std::copy_n(stickPath, stickPathLength, sad->rotations);
+    } else {
+        sad->length = _make_path(obj, obj->tile, tile, sad->rotations, a5);
+    }
     if (sad->length == 0) {
         sad->step = ANIM_COMPLETE;
         return -1;
@@ -2690,7 +2715,13 @@ static void _object_move(int index)
 
         int nextTile = tileGetTileInDirection(object->tile, rotation, 1);
         Object* obstacle = _obj_blocking_at(object, nextTile, object->elevation);
-        if (obstacle != nullptr) {
+        // Point-and-click paths may reroute. Direct steering must stop at the
+        // obstruction and let the next input sample choose a new direction.
+        if ((sad->flags & ANIM_SAD_STICK_MOVE) != 0
+            && (isInCombat() || nextTile == object->tile || !animationDudeCanStep(nextTile))) {
+            sad->step = ANIM_COMPLETE;
+            nextTile = -1;
+        } else if (obstacle != nullptr) {
             if (!canUseDoor(object, obstacle)) {
                 sad->length = _make_path(object, object->tile, sad->targetTile, sad->rotations, 1);
                 if (sad->length != 0) {
@@ -2721,6 +2752,9 @@ static void _object_move(int index)
         if (nextTile != -1) {
             objectSetLocation(object, nextTile, object->elevation, &tempRect);
             rectUnion(&dirtyRect, &tempRect, &dirtyRect);
+            if ((sad->flags & ANIM_SAD_STICK_MOVE) != 0) {
+                stickMoveOnHexStep(static_cast<int>(rotation));
+            }
 
             bool cannotMove = false;
             if (isInCombat() && FrmId(object).objectType() == OBJ_TYPE_CRITTER) {
@@ -3201,6 +3235,175 @@ int dudeRunToTile(int tile, int actionPoints)
     animationRegisterRunToTile(gDude, tile, gDude->elevation, actionPoints, 0);
 
     return reg_anim_end();
+}
+
+static AnimationSad* findActiveDudeMoveSad()
+{
+    if (gDude == nullptr) {
+        return nullptr;
+    }
+    for (int index = 0; index < gAnimationCurrentSad; index++) {
+        AnimationSad* sad = &(gAnimationSads[index]);
+        if (sad->obj == gDude
+            && sad->step != ANIM_COMPLETE
+            && (sad->flags & ANIM_SAD_STICK_MOVE) != 0) {
+            return sad;
+        }
+    }
+    return nullptr;
+}
+
+static bool canDudeSteerRun(bool wantRun)
+{
+    return wantRun
+        && !critterIsEncumbered(gDude)
+        && (gDude->data.critter.combat.results & DAM_CRIP_LEG_ANY) == 0
+        && (!dudeHasState(DUDE_STATE_SNEAKING)
+            || perkGetRank(gDude, PERK_SILENT_RUNNING)
+            || !settings.qol.walk_when_sneaking);
+}
+
+bool animationDudeCanStep(int tile)
+{
+    if (gDude == nullptr || !tileIsValid(tile)) {
+        return false;
+    }
+    Object* obstacle = _obj_blocking_at(gDude, tile, gDude->elevation);
+    return obstacle == nullptr || canUseDoor(gDude, obstacle);
+}
+
+bool animationDudeSteeringStep(int* nextTile, int* currentRotation)
+{
+    AnimationSad* sad = findActiveDudeMoveSad();
+    if (sad == nullptr || sad->step == SAD_INIT) {
+        return false;
+    }
+    int rotation = sad->rotations[sad->step];
+    if (currentRotation != nullptr) {
+        *currentRotation = rotation;
+    }
+    if (nextTile != nullptr) {
+        *nextTile = tileGetTileInDirection(gDude->tile, static_cast<Rotation>(rotation), 1);
+    }
+    return true;
+}
+
+bool animationSteerDude(const unsigned char* rotations, int count, bool wantRun)
+{
+    if (gDude == nullptr || !tileIsValid(gDude->tile) || !critterIsActive(gDude)
+        || rotations == nullptr || count <= 0 || count > kStickMaxLookahead || isInCombat()) {
+        return false;
+    }
+
+    AnimationSad* sad = findActiveDudeMoveSad();
+    const bool inFlight = sad != nullptr && sad->step != SAD_INIT;
+    const int firstRotation = inFlight ? sad->rotations[sad->step] : rotations[0];
+    int dest = inFlight
+        ? tileGetTileInDirection(gDude->tile, static_cast<Rotation>(firstRotation), 1)
+        : gDude->tile;
+    for (int index = 0; index < count; index++) {
+        if (rotations[index] >= ROTATION_COUNT) {
+            return false;
+        }
+        int next = tileGetTileInDirection(dest, static_cast<Rotation>(rotations[index]), 1);
+        if (next == dest || !animationDudeCanStep(next)) {
+            return false;
+        }
+        dest = next;
+    }
+
+    const Rotation direction = static_cast<Rotation>(firstRotation) + 1;
+    const bool run = canDudeSteerRun(wantRun)
+        && FrmId(gDude, ANIM_RUNNING, WeaponAnimation::None, direction).exist()
+        && FrmId(gDude, ANIM_RUNNING, direction).exist();
+    const AnimationType anim = run ? ANIM_RUNNING : ANIM_WALK;
+    const FrmId fid(gDude, anim, direction);
+
+    if (sad == nullptr) {
+        if (gAnimationCurrentSad == ANIMATION_SAD_LIST_CAPACITY
+            || reg_anim_begin(ANIMATION_REQUEST_RESERVED | ANIMATION_REQUEST_INSIGNIFICANT) == -1) {
+            return false;
+        }
+        if (_check_registry(gDude) == -1) {
+            _anim_cleanup();
+            return false;
+        }
+        AnimationDescription& description = gAnimationSequences[gAnimationSequenceCurrentIndex].animations[gAnimationDescriptionCurrentIndex];
+        if (_anim_preload(gDude, fid, &description.artCacheKey) == -1) {
+            _anim_cleanup();
+            return false;
+        }
+        description.kind = ANIM_KIND_STICK_MOVE;
+        description.owner = gDude;
+        description.anim = anim;
+        description.tile = dest;
+        description.elevation = gDude->elevation;
+        description.delay = 0;
+        description.stickPath.count = count;
+        std::copy_n(rotations, count, description.stickPath.rotations);
+        gAnimationDescriptionCurrentIndex++;
+        if (reg_anim_end() == -1 || findActiveDudeMoveSad() == nullptr) {
+            return false;
+        }
+    } else {
+        if (sad->anim != anim) {
+            CacheEntry* handle;
+            Art* art = artLock(fid, &handle);
+            if (art == nullptr) {
+                return false;
+            }
+            int frameCount = artGetFrameCount(art);
+            artUnlock(handle);
+            if (frameCount <= 0) {
+                return false;
+            }
+            sad->anim = anim;
+            sad->fid = fid.fid();
+            sad->ticksPerFrame = animationComputeTicksPerFrame(gDude, fid);
+            if (inFlight) {
+                Rect dirtyRect;
+                Rect frameRect;
+                objectSetFrmId(gDude, fid, &dirtyRect);
+                objectSetFrame(gDude, gDude->frame % frameCount, &frameRect);
+                rectUnion(&dirtyRect, &frameRect, &dirtyRect);
+                tileWindowRefreshRect(&dirtyRect, gDude->elevation);
+            }
+        }
+
+        // Keep the in-flight hex and its sprite offsets. Compact the unused
+        // prefix so the path has a fixed bound however long the stick is held.
+        int prefix = inFlight ? 1 : 0;
+        if (inFlight) {
+            sad->rotations[0] = static_cast<unsigned char>(firstRotation);
+            sad->step = 0;
+        }
+        std::copy_n(rotations, count, sad->rotations + prefix);
+        sad->length = count + prefix;
+        sad->targetTile = dest;
+    }
+
+    if (run && dudeHasState(DUDE_STATE_SNEAKING) && !perkGetRank(gDude, PERK_SILENT_RUNNING)) {
+        dudeDisableState(DUDE_STATE_SNEAKING);
+    }
+    return true;
+}
+
+void animationStopDudeAtNextHex()
+{
+    if (AnimationSad* sad = findActiveDudeMoveSad(); sad != nullptr) {
+        if (sad->step == SAD_INIT) {
+            _anim_set_end(sad->animationSequenceIndex);
+        } else {
+            sad->length = sad->step + 1;
+        }
+    }
+}
+
+void animationCancelDudeSteering()
+{
+    if (AnimationSad* sad = findActiveDudeMoveSad(); sad != nullptr) {
+        _anim_set_end(sad->animationSequenceIndex);
+    }
 }
 
 // 0x418168

@@ -142,7 +142,15 @@ namespace {
     const MuiPadScroll* scrollOf(MuiSurface surface, const MuiPadWidget& widget, bool horizontal)
     {
         for (const MuiPadScroll& area : muiPadScrollAreas(surface)) {
-            if (area.horizontal == horizontal && widget.id.rfind(area.id + ".", 0) == 0) {
+            if (area.horizontal != horizontal || widget.id.rfind(area.id + ".", 0) != 0) {
+                continue;
+            }
+            // Fixed rows outside the viewport (such as New Save sharing a prefix)
+            // are not scrolled children of the list.
+            bool overlaps = horizontal
+                ? (widget.rect.right() > area.rect.x && widget.rect.x < area.rect.right())
+                : (widget.rect.bottom() > area.rect.y && widget.rect.y < area.rect.bottom());
+            if (overlaps) {
                 return &area;
             }
         }
@@ -199,38 +207,58 @@ namespace {
         }
 
         if (current->slider && isHorizontal(direction)) {
-            muiPadSlide(surface, direction == MuiPadDir::Right ? 1 : -1);
+            muiPadSlide(surface, current->id, direction == MuiPadDir::Right ? 1 : -1);
             return;
         }
 
+        const MuiPadScroll* area = scrollOf(surface, *current, isHorizontal(direction));
         const MuiPadWidget* best = nullptr;
         float bestScore = 0.0f;
+        const MuiPadWidget* bestInList = nullptr;
+        float bestInListScore = 0.0f;
         for (const MuiPadWidget& widget : widgets) {
             if (widget.id == current->id) {
                 continue;
             }
             float value = score(current->rect, widget.rect, direction);
-            if (value >= 0.0f && (best == nullptr || value < bestScore)) {
+            if (value < 0.0f) {
+                continue;
+            }
+            if (best == nullptr || value < bestScore) {
                 best = &widget;
                 bestScore = value;
             }
+            if (area != nullptr && scrollOf(surface, widget, isHorizontal(direction)) == area
+                && (bestInList == nullptr || value < bestInListScore)) {
+                bestInList = &widget;
+                bestInListScore = value;
+            }
         }
 
-        const MuiPadScroll* area = scrollOf(surface, *current, isHorizontal(direction));
+        bool canScrollMore = area != nullptr
+            && ((directionSign(direction) > 0.0f && area->offset < area->maxOffset - 1.0f)
+                || (directionSign(direction) < 0.0f && area->offset > 1.0f));
+        bool stayInList = area != nullptr && area->containPadFocus;
         float step = (isHorizontal(direction) ? current->rect.w : current->rect.h) + 8.0f;
 
-        if (best == nullptr) {
-            // At the end of what is shown: the list scrolls to its next rows.
-            if (area != nullptr && !retry) {
+        if (stayInList && bestInList != nullptr) {
+            best = bestInList;
+        } else if (best == nullptr || (stayInList && canScrollMore && bestInList == nullptr)) {
+            // At the end of what is shown: scroll to bring more rows in before leaving.
+            if (area != nullptr && canScrollMore && !retry) {
                 muiPadScrollBy(surface, area->id, directionSign(direction) * step);
                 gRetryActive = true;
                 gRetrySurface = surface;
                 gRetryDir = direction;
                 gRetryFrames = 2;
+            } else if (best != nullptr) {
+                muiPadClearQueuedActions(surface);
+                focusId = best->id;
             }
             return;
         }
 
+        muiPadClearQueuedActions(surface);
         focusId = best->id;
 
         // The row reached is cut by the edge of its list: bring more of it.
@@ -430,6 +458,9 @@ void muiPadActivate(MuiSurface surface, bool longPress)
     float y;
     if (widget != nullptr) {
         if (widget->slider) {
+            if (widget->allowActivate && !longPress) {
+                muiPadSetActivate(surface, widget->id);
+            }
             return;
         }
         x = widget->rect.centerX();
@@ -607,8 +638,8 @@ void muiPadFrame(MuiContext& ui, MuiSurface surface, bool hasScreen)
         gLastPadInput = 0;
     }
 
-    // Slider steps are for the frame they were asked in.
-    muiPadSlide(surface, 0);
+    // Slider steps and activations are for the frame they were asked in.
+    muiPadClearQueuedActions(surface);
 
     if (gRetryActive && gRetrySurface == surface) {
         if (--gRetryFrames <= 0) {
@@ -688,6 +719,13 @@ void muiPadFrame(MuiContext& ui, MuiSurface surface, bool hasScreen)
     muiFillRect({ rect.x - t / 2, rect.bottom() - corner + t / 2, t, corner }, bright);
     muiFillRect({ rect.right() - corner + t / 2, rect.bottom() - t / 2, corner, t }, bright);
     muiFillRect({ rect.right() - t / 2, rect.bottom() - corner + t / 2, t, corner }, bright);
+}
+
+bool muiPadRingActive(MuiSurface surface)
+{
+    MuiSurface target;
+    return gLastPadInput != 0 && uiTicks() - gLastPadInput < kRingShowMs
+        && muiPadUiTarget(&target) && target == surface;
 }
 
 void muiPadQuickUseRun()

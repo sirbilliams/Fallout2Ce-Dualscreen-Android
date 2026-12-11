@@ -238,6 +238,21 @@ public:
     // Gamepad: the widget [id] (built in this frame) takes the focus when the
     // screen shows, instead of the first one (the content, not the tabs).
     void padPrefer(const std::string& id);
+    // Gamepad: true when the focus ring is active on this surface and on [id].
+    bool padFocused(const std::string& id) const;
+    // Gamepad: moves focus on this surface to [id] (e.g. after a touch tap).
+    void padSetFocus(const std::string& id);
+    // Gamepad: replaces the focus ring rect for the just-built widget [id].
+    void padFocusRect(const std::string& id, const MuiRect& rect);
+    // Gamepad: removes the just-built touch-only widget [id] from pad focus.
+    void padOmitLast(const std::string& id);
+    // Gamepad: marks the just-built scroll area [id] to scroll before focus
+    // leaves it at the top or bottom edge.
+    void padContainScroll(const std::string& id);
+    // Gamepad: marks the just-built widget [id] as a horizontal stepper and
+    // returns -1 / 0 / +1 for Left/Right presses this frame. When
+    // [allowActivate] is true, A sets [*activated] to true.
+    int padStepper(const std::string& id, bool allowActivate = false, bool* activated = nullptr);
 
     // One of [labels] in a row of joined buttons over [rect] (ids
     // "<id>.<index>"): a tap picks it. Returns true when [selected] changed.

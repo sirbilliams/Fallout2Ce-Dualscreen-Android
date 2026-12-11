@@ -83,6 +83,12 @@ int _dude_run(int actionPoints);
 int dudeCheckMoveTile(int tile, int* actionPointsPtr);
 int dudeMoveToTile(int tile, int actionPoints);
 int dudeRunToTile(int tile, int actionPoints);
+// Direct analog steering owns a separate movement sequence.
+bool animationDudeCanStep(int tile);
+bool animationDudeSteeringStep(int* nextTile, int* currentRotation);
+bool animationSteerDude(const unsigned char* rotations, int count, bool wantRun);
+void animationStopDudeAtNextHex();
+void animationCancelDudeSteering();
 void _dude_fidget();
 void _dude_stand(Object* obj, Rotation rotation, const FrmId& frmId);
 void _dude_standup(Object* a1);

@@ -181,8 +181,14 @@ namespace {
         std::string padFocusId;
         std::string framePadPrefer;
         std::string padPrefer;
-        // Slider steps asked by the pad, taken by the focused slider.
+        // Slider steps and stepper activations asked by the pad, bound to
+        // the focused widget and active screen that originated them.
         int padSlide = 0;
+        std::string padSlideId;
+        MuiScreen* padSlideScreen = nullptr;
+        bool padActivate = false;
+        std::string padActivateId;
+        MuiScreen* padActivateScreen = nullptr;
         // Pan / zoom asked by the pad, taken by a pan and zoom view.
         float padPanX = 0.0f;
         float padPanY = 0.0f;
@@ -495,6 +501,72 @@ void MuiContext::padPrefer(const std::string& id)
     }
 }
 
+bool MuiContext::padFocused(const std::string& id) const
+{
+    return isInteractive && muiPadRingActive(surface) && gSurface->padFocusId == id;
+}
+
+void MuiContext::padSetFocus(const std::string& id)
+{
+    if (isInteractive) {
+        gSurface->padFocusId = id;
+    }
+}
+
+void MuiContext::padFocusRect(const std::string& id, const MuiRect& rect)
+{
+    if (gSurface->frameFocus.empty() || gSurface->frameFocus.back().id != id) {
+        return;
+    }
+    if (rect.w > 1.0f && rect.h > 1.0f) {
+        gSurface->frameFocus.back().rect = rect;
+    }
+}
+
+void MuiContext::padOmitLast(const std::string& id)
+{
+    if (!gSurface->frameFocus.empty() && gSurface->frameFocus.back().id == id) {
+        gSurface->frameFocus.pop_back();
+    }
+}
+
+void MuiContext::padContainScroll(const std::string& id)
+{
+    if (!gSurface->frameScrollAreas.empty() && gSurface->frameScrollAreas.back().id == id) {
+        gSurface->frameScrollAreas.back().containPadFocus = true;
+    }
+}
+
+int MuiContext::padStepper(const std::string& id, bool allowActivate, bool* activated)
+{
+    if (activated != nullptr) {
+        *activated = false;
+    }
+    if (!gSurface->frameFocus.empty() && gSurface->frameFocus.back().id == id) {
+        gSurface->frameFocus.back().slider = true;
+        gSurface->frameFocus.back().allowActivate = allowActivate;
+    }
+    if (!isInteractive || gSurface->padFocusId != id) {
+        return 0;
+    }
+    if (allowActivate && gSurface->padActivate && gSurface->padActivateId == id && gSurface->padActivateScreen == current) {
+        gSurface->padActivate = false;
+        gSurface->padActivateId.clear();
+        gSurface->padActivateScreen = nullptr;
+        if (activated != nullptr) {
+            *activated = true;
+        }
+    }
+    if (gSurface->padSlide != 0 && gSurface->padSlideId == id && gSurface->padSlideScreen == current) {
+        int step = gSurface->padSlide;
+        gSurface->padSlide = 0;
+        gSurface->padSlideId.clear();
+        gSurface->padSlideScreen = nullptr;
+        return step;
+    }
+    return 0;
+}
+
 void MuiContext::mark(const std::string& id, const MuiRect& rect)
 {
     gSurface->frameWidgets[id] = rect;
@@ -536,9 +608,6 @@ float MuiContext::scrollAlong(const std::string& id, const MuiRect& rect, float 
 {
     region(rect);
     gSurface->frameWidgets[id] = rect;
-    if (isInteractive) {
-        gSurface->frameScrollAreas.push_back({ id, rect, horizontal });
-    }
 
     ScrollState& state = gSurface->scrolls[id];
     float maxOffset = std::max(contentSize - (horizontal ? rect.w : rect.h), 0.0f);
@@ -604,6 +673,10 @@ float MuiContext::scrollAlong(const std::string& id, const MuiRect& rect, float 
         if (!state.dragging) {
             state.velocity = 0.0f;
         }
+    }
+
+    if (isInteractive) {
+        gSurface->frameScrollAreas.push_back({ id, rect, horizontal, state.offset, maxOffset });
     }
 
     return state.offset;
@@ -796,9 +869,12 @@ float MuiContext::slider(const std::string& id, const MuiRect& rect, float value
         gSurface->frameFocus.back().slider = true;
     }
 
-    if (isInteractive && gSurface->padSlide != 0 && gSurface->padFocusId == id && maxValue > minValue) {
+    if (isInteractive && gSurface->padSlide != 0 && gSurface->padFocusId == id
+        && gSurface->padSlideId == id && gSurface->padSlideScreen == current && maxValue > minValue) {
         value = std::clamp(value + gSurface->padSlide * (maxValue - minValue) / 20.0f, minValue, maxValue);
         gSurface->padSlide = 0;
+        gSurface->padSlideId.clear();
+        gSurface->padSlideScreen = nullptr;
     }
 
     bool held = isInteractive && gSurface->activeId == id && gSurface->pointer.down && maxValue > minValue;
@@ -1292,6 +1368,14 @@ static void muiRenderSurface(SDL_Renderer* renderer, MuiSurface surface, int wid
         screen->build(context);
     }
 
+    // Discard any queued pad actions not consumed by their originating widget.
+    gSurface->padSlide = 0;
+    gSurface->padSlideId.clear();
+    gSurface->padSlideScreen = nullptr;
+    gSurface->padActivate = false;
+    gSurface->padActivateId.clear();
+    gSurface->padActivateScreen = nullptr;
+
     // Gamepad: focus ring over the screen being built.
     gSurface->focus = gSurface->frameFocus;
     gSurface->padPrefer = gSurface->framePadPrefer;
@@ -1673,9 +1757,31 @@ bool muiPadScrollBy(MuiSurface surface, const std::string& id, float delta)
     return true;
 }
 
-void muiPadSlide(MuiSurface surface, int direction)
+void muiPadSlide(MuiSurface surface, const std::string& id, int direction)
 {
-    surfaceOf(surface).padSlide = direction;
+    Surface& s = surfaceOf(surface);
+    s.padSlide = direction;
+    s.padSlideId = id;
+    s.padSlideScreen = topScreen(surface);
+}
+
+void muiPadSetActivate(MuiSurface surface, const std::string& id)
+{
+    Surface& s = surfaceOf(surface);
+    s.padActivate = true;
+    s.padActivateId = id;
+    s.padActivateScreen = topScreen(surface);
+}
+
+void muiPadClearQueuedActions(MuiSurface surface)
+{
+    Surface& s = surfaceOf(surface);
+    s.padSlide = 0;
+    s.padSlideId.clear();
+    s.padSlideScreen = nullptr;
+    s.padActivate = false;
+    s.padActivateId.clear();
+    s.padActivateScreen = nullptr;
 }
 
 void muiPadPan(MuiSurface surface, float dx, float dy, float zoom)

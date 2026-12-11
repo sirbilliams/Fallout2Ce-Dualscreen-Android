@@ -13,6 +13,7 @@
 #include "mui.h"
 #include "mui_pad.h"
 #include "settings.h"
+#include "stick_move.h"
 #include "svga.h"
 #include "touch_hud.h"
 #include "world_view.h"
@@ -59,6 +60,9 @@ namespace {
         QuickUse,
         ZoomIn,
         ZoomOut,
+        CycleNext,
+        CyclePrev,
+        Recenter,
     };
 
     enum PadButton {
@@ -107,6 +111,9 @@ namespace {
         { "quickuse", Action::QuickUse },
         { "zoomin", Action::ZoomIn },
         { "zoomout", Action::ZoomOut },
+        { "cyclenext", Action::CycleNext },
+        { "cycleprev", Action::CyclePrev },
+        { "recenter", Action::Recenter },
     };
 
     constexpr const char* kDefaultBindings = "a=click,b=back,x=context,y=inventory,start=menu,back=combat,lb=character,rb=focus,"
@@ -190,11 +197,15 @@ namespace {
     Uint32 gNextRepeat = 0;
     // The left stick pushed past half way (a direction press).
     bool gStickHeld = false;
+    bool gDirectStickWasEnabled = false;
 
-    // Automated tests: a virtual right stick for some frames.
+    // Automated tests: virtual right and left sticks for some frames.
     float gDevStickX = 0.0f;
     float gDevStickY = 0.0f;
     int gDevStickFrames = 0;
+    float gDevLeftStickX = 0.0f;
+    float gDevLeftStickY = 0.0f;
+    int gDevLeftStickFrames = 0;
 
     // The map is played: no screen of the mobile UI takes input (on either
     // screen of the device). Commands for the map wait otherwise.
@@ -392,6 +403,15 @@ namespace {
         case Action::ZoomOut:
             zoomMap(1.0f / kZoomStep);
             break;
+        case Action::CycleNext:
+            stickMoveHandleCycle(1);
+            break;
+        case Action::CyclePrev:
+            stickMoveHandleCycle(-1);
+            break;
+        case Action::Recenter:
+            stickMoveRecenterCamera();
+            break;
         default:
             break;
         }
@@ -466,7 +486,56 @@ namespace {
             return;
         }
 
-        if (stickMode()) {
+        if (stickMoveIsEnabled()) {
+            if (button == PAD_RS) {
+                if (down) {
+                    stickMoveToggleCursorMode();
+                }
+                return;
+            }
+            if (down) {
+                if (button == PAD_LEFT || button == PAD_UP) {
+                    if (stickMoveHandleRadialDpad(-1)) {
+                        return;
+                    }
+                } else if (button == PAD_RIGHT || button == PAD_DOWN) {
+                    if (stickMoveHandleRadialDpad(1)) {
+                        return;
+                    }
+                }
+                if (button == PAD_A) {
+                    if (stickMoveHandlePrimary()) {
+                        return;
+                    }
+                    runMapAction(Action::Click, true);
+                    return;
+                }
+                if (button == PAD_X) {
+                    if (stickMoveHandleContext()) {
+                        return;
+                    }
+                    runMapAction(Action::Context, true);
+                    return;
+                }
+                if (button == PAD_B) {
+                    if (stickMoveHandleBack()) {
+                        return;
+                    }
+                }
+                if (button == PAD_BACK && !isInCombat() && gBindings[button] == Action::Combat) {
+                    if (stickMoveHandleCycle(1)) {
+                        return;
+                    }
+                }
+                if (button == PAD_RIGHT && isInCombat() && gBindings[button] == Action::Pipboy) {
+                    if (stickMoveHandleCycle(1)) {
+                        return;
+                    }
+                }
+            } else if (button == PAD_A || button == PAD_X) {
+                return;
+            }
+        } else if (stickMode()) {
             if (button == PAD_RS) {
                 if (down) {
                     muiPadCursorGet(&gR3X, &gR3Y);
@@ -546,7 +615,7 @@ int gamepadActionCount() { return sizeof(kActionNames) / sizeof(kActionNames[0])
 
 const char* gamepadActionLabel(int action)
 {
-    static const char* labels[] = { "None", "Click / walk", "Context menu", "Back", "Game menu", "Inventory", "Skilldex", "Character", "Pip-Boy", "Automap", "Sneak", "Swap hands", "Use active item", "Combat (end turn)", "Focus (map/HUD)", "Quick use", "Zoom in", "Zoom out" };
+    static const char* labels[] = { "None", "Click / walk", "Context menu", "Back", "Game menu", "Inventory", "Skilldex", "Character", "Pip-Boy", "Automap", "Sneak", "Swap hands", "Use active item", "Combat (end turn)", "Focus (map/HUD)", "Quick use", "Zoom in", "Zoom out", "Next target", "Prev target", "Recenter camera" };
     return action >= 0 && action < gamepadActionCount() ? labels[action] : "?";
 }
 
@@ -638,6 +707,13 @@ void gamepadDevStick(float x, float y, int frames)
     gDevStickFrames = frames;
 }
 
+void gamepadDevLeftStick(float x, float y, int frames)
+{
+    gDevLeftStickX = x;
+    gDevLeftStickY = y;
+    gDevLeftStickFrames = frames;
+}
+
 void gamepadTick()
 {
     if (!gStarted) {
@@ -651,6 +727,14 @@ void gamepadTick()
     // A stall (loading) doesn't throw the view across the map.
     if (seconds > 0.1f) {
         seconds = 0.1f;
+    }
+
+    const bool directStick = stickMoveIsEnabled();
+    if (gDirectStickWasEnabled != directStick) {
+        stickMoveReset();
+        gDirectStickWasEnabled = directStick;
+        gR3Down = false;
+        gSelectDownTime = 0;
     }
 
     // Select held: end the combat, once per press.
@@ -718,6 +802,14 @@ void gamepadTick()
             seconds = 0.016f;
         }
     }
+    if (gDevLeftStickFrames > 0) {
+        gDevLeftStickFrames--;
+        leftX = gDevLeftStickX;
+        leftY = gDevLeftStickY;
+        if (seconds <= 0.0f) {
+            seconds = 0.016f;
+        }
+    }
 
     if (seconds <= 0.0f) {
         return;
@@ -725,6 +817,9 @@ void gamepadTick()
 
     MuiSurface surface;
     if (uiFocusOn() && muiPadUiTarget(&surface)) {
+        if (directStick) {
+            stickMoveSuspend();
+        }
         // The left stick is a d-pad: past half way it presses a direction,
         // and repeats while held.
         MuiPadDir stickDir = MuiPadDir::Down;
@@ -770,6 +865,14 @@ void gamepadTick()
     gStickHeld = false;
 
     if (!onMap()) {
+        if (directStick) {
+            stickMoveSuspend();
+        }
+        return;
+    }
+
+    if (directStick) {
+        stickMoveTick(leftX, leftY, rightX, rightY, seconds);
         return;
     }
 

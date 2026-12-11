@@ -3,6 +3,9 @@
 Settings (`[touch]`, Settings > Controls > Mouse controls): `pad_cursor` (1), `pad_r3_hold_ms` (400), `touch_cursor` (1),
 `two_finger_click` (1), `touch_hold_ms` (0 = the system's touch & hold delay), `cursor_speed` (100 %).
 The Android setup guide's Controls page has the right-stick switch.
+These controller bindings apply when **Left stick on map** is set to **Pan camera**.
+With **Move character**, R3 toggles a precision cursor, A clicks, and X opens its
+context menu. See [controller settings](gamepad-stage3.md#move-character-mode).
 
 In this port there is no mouse; a "right click" is the long press: the action menu of what is under the cursor.
 

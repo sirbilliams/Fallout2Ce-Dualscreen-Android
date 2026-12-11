@@ -42,6 +42,7 @@
 #include "scripts.h"
 #include "settings.h"
 #include "sfall_callbacks.h"
+#include "stick_move.h"
 #include "svga.h"
 #include "text_object.h"
 #include "tile.h"
@@ -844,6 +845,7 @@ int mapSetEnteringLocation(int elevation, int tile_num, Rotation rotation)
 // 0x482938
 void mapNewMap()
 {
+    stickMoveReset();
     mapEdgeFree();
     mapSetElevation(0);
     tileSetCenter(20100, TILE_SET_CENTER_FLAG_IGNORE_SCROLL_RESTRICTIONS);
@@ -969,6 +971,7 @@ bool mapIsLoading()
 
 static int mapLoad(File* stream)
 {
+    stickMoveReset();
     int mapLoadSoundId = 0;
     if (!settings.system.executableIsMapper()) {
         _map_save_in_game(true);

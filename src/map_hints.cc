@@ -41,6 +41,8 @@ namespace {
     Object* gUseTarget = nullptr;
     int gMoveTile = -1;
     int gDestination = -1;
+    Object* gStickFocus = nullptr;
+    std::u32string gStickFocusLabel;
 
     // Object dude interacts with, outlined green (the game's outline) until
     // dude is done; its own outline is restored then.
@@ -349,7 +351,7 @@ namespace {
         {
             validate();
 
-            bool anything = gAttackTarget != nullptr || gMoveTile != -1 || gDestination != -1 || tacticalViewIsShown();
+            bool anything = gAttackTarget != nullptr || gMoveTile != -1 || gDestination != -1 || gStickFocus != nullptr || tacticalViewIsShown();
             return anything
                 && touchControlsIsEnabled()
                 && (GameMode::getCurrentGameMode() & kScreenGameModes) == 0
@@ -370,12 +372,22 @@ namespace {
         if (gDude == nullptr) {
             mapHintsClearSelection();
             gDestination = -1;
+            gStickFocus = nullptr;
+            gStickFocusLabel.clear();
             return;
         }
 
         // Selection is for combat only.
         if (!isInCombat()) {
             mapHintsClearSelection();
+        } else {
+            gStickFocus = nullptr;
+            gStickFocusLabel.clear();
+        }
+
+        if (gStickFocus != nullptr && !objectExists(gStickFocus)) {
+            gStickFocus = nullptr;
+            gStickFocusLabel.clear();
         }
 
         if (gAttackTarget != nullptr && (!objectExists(gAttackTarget) || critterIsDead(gAttackTarget))) {
@@ -462,6 +474,21 @@ namespace {
                 drawPill(ui, pill.x, pill.y, true, MuiIcon::Cancel, true, std::u32string(), kDanger, kDanger);
             }
         }
+
+        // Direct-stick nearby interact prompt above the focused object.
+        if (gStickFocus != nullptr && !isInCombat()) {
+            std::vector<SDL_FPoint> outline = tileOutline(gStickFocus->tile, scale);
+            if (!outline.empty()) {
+                muiFillConvex(outline, theme.accent.withAlpha(32));
+                muiDrawPolyline(outline, ui.dp(1.5f), theme.accent.withAlpha(210), true);
+            }
+            MuiRect rect;
+            if (muiObjectRect(gStickFocus, &rect) && !gStickFocusLabel.empty()) {
+                float pillX = std::clamp(rect.centerX(), ui.dp(80.0f), std::max(ui.dp(80.0f), ui.screenRect().w - ui.dp(80.0f)));
+                float pillY = std::max(rect.y - ui.dp(14.0f), ui.dp(24.0f));
+                drawPill(ui, pillX, pillY, true, MuiIcon::Use, false, gStickFocusLabel, theme.accent, theme.text);
+            }
+        }
     }
 
 } // namespace
@@ -527,6 +554,11 @@ void mapHintsSetMoveTile(int tile)
     gUseTarget = nullptr;
 }
 
+int mapHintsGetMoveTile()
+{
+    return gMoveTile;
+}
+
 void mapHintsSetDestination(int tile)
 {
     gDestination = tile;
@@ -540,6 +572,12 @@ int mapHintsGetDestination()
 Object* mapHintsGetAttackTarget()
 {
     return gAttackTarget;
+}
+
+void mapHintsSetStickFocus(Object* object, const std::u32string& label)
+{
+    gStickFocus = object;
+    gStickFocusLabel = object != nullptr ? label : std::u32string();
 }
 
 void mapHintsClearSelection()

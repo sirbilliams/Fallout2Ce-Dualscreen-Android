@@ -9,6 +9,7 @@
 #include "object.h"
 #include "player_commands.h"
 #include "settings.h"
+#include "stick_move.h"
 
 namespace fallout {
 
@@ -424,7 +425,14 @@ void MuiMapView::build(MuiContext& ui, const std::string& id, const MuiRect& rec
         MuiColor outline = muiRgb(0x000000, 170);
         switch (marker.shape) {
         case MuiMapMarkerShape::Arrow: {
-            float angle = gDude != nullptr ? static_cast<int>(gDude->rotation) * float(M_PI) / 3 : 0;
+            float hx;
+            float hy;
+            float angle;
+            if (stickMoveMapHeading(&hx, &hy)) {
+                angle = std::atan2(hy, hx) + float(M_PI) * 0.5f;
+            } else {
+                angle = gDude != nullptr ? static_cast<int>(gDude->rotation) * float(M_PI) / 3 : 0;
+            }
             auto p = [&](float a, float b) { return SDL_FPoint { x + a * std::cos(angle) - b * std::sin(angle), y + a * std::sin(angle) + b * std::cos(angle) }; };
             auto a = p(0, -radius * 1.8f), b = p(radius, radius), c = p(-radius, radius);
             muiFillConvex({ a, b, c }, muiTheme().text);

@@ -422,6 +422,9 @@ void initSettingsRegistry(bool isMapper)
     SETTING(reduce_motion);
     SETTING(gamepad_ui);
     SETTING(gamepad_bindings);
+    SETTING_P(left_stick_mode, clamp(0, 1));
+    SETTING(stick_camera_follow);
+    SETTING(stick_interact_prompts);
     SETTING(pad_cursor);
     SETTING_P(pad_r3_hold_ms, clamp(200, 1000));
     SETTING(touch_cursor);

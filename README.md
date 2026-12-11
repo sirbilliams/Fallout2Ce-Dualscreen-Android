@@ -99,6 +99,9 @@ Details: [docs/dualscreen.md](docs/dualscreen.md).
 - **Touch:** tap to act, long press for the action menu, drag to move items, two fingers to zoom the map. Optionally the cursor follows your finger on the top screen (tap = click, hold = right click).
 - **Bottom-screen TOUCHPAD** (dashboard tool column): drag to move the cursor, tap to click, two-finger tap to right click, hold then drag to carry.
 - **Controller:** right stick moves a cursor (A / R3 click, B / R3 held right click), left stick and d-pad move focus on screens, and every button has a map action (inventory, Pip-Boy, sneak, quick use...).
+- **Direct character control.** On builds with direct steering, connect a controller and open **Settings → Controls → Left stick on map → Move character**, then select **Apply**. Tilt the left stick lightly to walk or farther to run. The right stick pans the camera. Press R3 for a precision cursor and B to exit it.
+- **Nearby interaction.** A acts on the focused object. X opens its action menu. Press Select to cycle when several objects are nearby. **Show nearby interact prompts** controls the on-screen label.
+- **Combat.** The left stick moves a hex cursor. A confirms a move or attacks the selected enemy. B clears the selection. D-pad right cycles visible enemies with the default bindings. Select still ends the turn on a tap or requests the end of combat on a hold.
 - **Remapping:** Settings → Controls has a picker for each of the 16 buttons and a reset. Stored in `[touch] gamepad_bindings`.
 
 Details: [docs/mouse-controls.md](docs/mouse-controls.md), [docs/gamepad-stage3.md](docs/gamepad-stage3.md).

@@ -374,6 +374,13 @@ struct TouchSettings {
     bool gamepad_ui = true;
     // "button=action" pairs over the defaults (docs/gamepad-stage3.md).
     std::string gamepad_bindings;
+    // Left stick on the map: 0 - pan camera (default), 1 - direct character
+    // movement (right stick pans camera, R3 toggles cursor mode).
+    int left_stick_mode = 0;
+    // Smoothly follow dude with the camera while steering with the left stick.
+    bool stick_camera_follow = true;
+    // Highlight and label the nearest interactable while steering with the left stick.
+    bool stick_interact_prompts = true;
     // Mouse-style controls (docs/mouse-controls.md). The right stick moves the
     // map cursor, A / R3 (tap) click, B / R3 (held) right click.
     bool pad_cursor = true;
