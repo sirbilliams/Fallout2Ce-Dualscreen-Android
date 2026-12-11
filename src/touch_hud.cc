@@ -1626,6 +1626,11 @@ namespace {
 
     void HudScreen::build(MuiContext& ui)
     {
+        // A game screen placed on the top screen runs its own loop: the
+        // dashboard is shown but posts nothing until it closes.
+        if (ui.surface == MuiSurface::Bottom && muiTopHoldsGame()) {
+            ui.isInteractive = false;
+        }
         const MuiTheme& theme = muiTheme();
         gElementRects.clear();
         gTooltipVisible = false;

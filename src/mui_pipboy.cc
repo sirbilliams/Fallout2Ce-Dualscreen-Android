@@ -128,8 +128,13 @@ namespace {
     // rules (pipboy.h), the game's window isn't created.
     class PipboyScreen : public MuiScreen {
     public:
-        // Dual-screen devices: the bottom screen, the world stays on top.
-        MuiSurface surface() override { return muiGameScreenSurface(); }
+        // Dual-screen devices: the screen its placement setting picked when it opened.
+        MuiSurface surface() override { return muiPlacedSurface(this); }
+        bool gamePlacement(MuiGameScreen* which) override
+        {
+            *which = MuiGameScreen::Pipboy;
+            return true;
+        }
         Pending pending = Pending::None;
         int pendingValue = 0;
         bool resting = false;

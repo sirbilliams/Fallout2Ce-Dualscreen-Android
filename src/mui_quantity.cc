@@ -23,9 +23,9 @@ namespace {
     class QuantityScreen : public MuiScreen {
     public:
         // Dual-screen devices: over the screen it was asked for from (the
-        // inventory or loot on the bottom screen, barter on the top).
+        // inventory, loot or barter, wherever they are placed).
         MuiSurface openedOn = MuiSurface::Top;
-        MuiSurface surface() override { return openedOn; }
+        MuiSurface surface() override { return muiPlacementKeep(openedOn, muiBottomActive()); }
 
         Object* item = nullptr;
         int minValue = 1;
@@ -185,7 +185,13 @@ int muiQuantitySelect(Object* item, int minValue, int maxValue, int step, int de
     screen.timer = timer;
     screen.total = total;
     screen.weight = weight;
-    screen.openedOn = muiBottomHoldsGame() ? MuiSurface::Bottom : MuiSurface::Top;
+    // Over the screen taking input now; with none, the screen holding the game.
+    MuiScreen* opener = muiTopmostInputModal();
+    if (opener != nullptr) {
+        screen.openedOn = opener->surface();
+    } else {
+        screen.openedOn = muiBottomHoldsGame() ? MuiSurface::Bottom : MuiSurface::Top;
+    }
 
     if (messageListInit(&(screen.messageList))) {
         screen.messageListLoaded = messageListLoad(&(screen.messageList), "game\\ce.msg");

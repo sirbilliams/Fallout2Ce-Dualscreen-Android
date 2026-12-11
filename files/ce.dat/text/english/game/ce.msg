@@ -433,3 +433,20 @@
 {417}{}{English}
 {418}{}{English}
 {419}{}{Intro}
+{1200}{}{Screen placement}
+{1201}{}{Character creation}
+{1202}{}{Character}
+{1203}{}{Inventory}
+{1204}{}{Pip-Boy}
+{1205}{}{Map}
+{1206}{}{Loot}
+{1207}{}{World map}
+{1208}{}{Elevator}
+{1209}{}{Load / save}
+{1210}{}{Settings (in a game)}
+{1211}{}{Bottom screen}
+{1212}{}{Top screen}
+{1213}{}{Character creation layout}
+{1214}{}{Editor on top}
+{1215}{}{Sheet on top}
+{1216}{}{Derived stats}

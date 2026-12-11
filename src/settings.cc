@@ -416,6 +416,17 @@ void initSettingsRegistry(bool isMapper)
     SETTING_P(dialogue_layout, clamp(0, 2));
     SETTING_P(dialogue_option_size, clamp(0, 1));
     SETTING_P(barter_layout, clamp(0, 1));
+    SETTING_P(place_creation, clamp(0, 1));
+    SETTING_P(creation_layout, clamp(0, 1));
+    SETTING_P(place_character, clamp(0, 1));
+    SETTING_P(place_inventory, clamp(0, 1));
+    SETTING_P(place_pipboy, clamp(0, 1));
+    SETTING_P(place_automap, clamp(0, 1));
+    SETTING_P(place_loot, clamp(0, 1));
+    SETTING_P(place_worldmap, clamp(0, 1));
+    SETTING_P(place_elevator, clamp(0, 1));
+    SETTING_P(place_loadsave, clamp(0, 1));
+    SETTING_P(place_preferences, clamp(0, 1));
     SETTING(dialogue_tap_skip);
     SETTING(barter_confirm);
     SETTING_P(bottom_theme, clamp(0, 2));

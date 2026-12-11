@@ -17,6 +17,7 @@
 #include "hud_layout.h"
 #include "input.h"
 #include "kb.h"
+#include "main.h"
 #include "message.h"
 #include "mui_pad.h"
 #include "platform_compat.h"
@@ -994,7 +995,9 @@ void muiPush(MuiScreen* screen)
 {
     muiRemove(screen);
     screen->finished = false;
+    screen->padFocusOtherSurface = false;
     screen->openTime = uiTicks();
+    muiPlaceGameScreen(screen);
     gScreens.push_back(screen);
 
     // New screen doesn't continue a touch that started below it.
@@ -1013,7 +1016,7 @@ void muiRemove(MuiScreen* screen)
 bool muiHasModal()
 {
     for (MuiScreen* screen : gScreens) {
-        if (screen->modal && screen->isActive()) {
+        if (screen->isModal() && screen->isActive()) {
             return true;
         }
     }
@@ -1023,11 +1026,31 @@ bool muiHasModal()
 bool muiHasModalOn(MuiSurface surface)
 {
     for (MuiScreen* screen : gScreens) {
-        if (screen->modal && screen->isActive() && screen->surface() == surface) {
+        if (screen->isModal() && screen->isActive() && screen->surface() == surface) {
             return true;
         }
     }
     return false;
+}
+
+MuiScreen* muiTopmostModal()
+{
+    for (auto it = gScreens.rbegin(); it != gScreens.rend(); ++it) {
+        if ((*it)->isActive() && (*it)->isModal()) {
+            return *it;
+        }
+    }
+    return nullptr;
+}
+
+MuiScreen* muiTopmostInputModal()
+{
+    for (auto it = gScreens.rbegin(); it != gScreens.rend(); ++it) {
+        if ((*it)->isActive() && (*it)->isModal() && !(*it)->onlyShows()) {
+            return *it;
+        }
+    }
+    return nullptr;
 }
 
 bool muiHidesHud()
@@ -1098,6 +1121,18 @@ bool muiBottomHoldsGame()
     return muiHasModalOn(MuiSurface::Bottom);
 }
 
+bool muiTopHoldsGame()
+{
+    bool topPlacedScreen = false;
+    for (MuiScreen* screen : gScreens) {
+        if (screen->placedGameScreen() && screen->isModal() && screen->isActive() && screen->surface() == MuiSurface::Top) {
+            topPlacedScreen = true;
+            break;
+        }
+    }
+    return muiPlacementTopHoldsGame(muiBottomActive(), topPlacedScreen, muiHasModalOn(MuiSurface::Bottom));
+}
+
 // Whether the bottom screen is in use, taken once a frame (`muiRenderBottom`)
 // so every screen sees the same answer for the whole frame, whatever the
 // bottom screen's window does meanwhile (it comes and goes on Android's UI
@@ -1109,9 +1144,24 @@ bool muiBottomActive()
     return gBottomActive;
 }
 
-MuiSurface muiGameScreenSurface()
+MuiSurface muiGameScreenSurface(MuiGameScreen screen)
 {
-    return muiBottomActive() ? MuiSurface::Bottom : MuiSurface::Top;
+    return muiPlacementSurface(screen, muiBottomActive(), settings.touch);
+}
+
+void muiPlaceGameScreen(MuiScreen* screen)
+{
+    // The setting's choice even while the bottom screen is off, so turning
+    // it on shows the screen where it belongs.
+    MuiGameScreen which;
+    if (screen->gamePlacement(&which)) {
+        screen->placedOn = muiPlacementSurface(which, true, settings.touch);
+    }
+}
+
+MuiSurface muiPlacedSurface(MuiScreen* screen)
+{
+    return muiPlacementKeep(screen->placedOn, muiBottomActive());
 }
 
 // Switch between full screens asked for by this screen (see
@@ -1209,7 +1259,7 @@ void muiRequestBack()
 static void muiDispatchBack(const std::vector<MuiScreen*>& screens)
 {
     for (auto it = screens.rbegin(); it != screens.rend(); ++it) {
-        if ((*it)->isActive() && (*it)->modal) {
+        if ((*it)->isActive() && (*it)->isModal()) {
             (*it)->back();
             return;
         }
@@ -1318,8 +1368,13 @@ static void muiRenderSurface(SDL_Renderer* renderer, MuiSurface surface, int wid
     context.isInteractive = false;
     muiNotifyRender(context);
 
+    // A game screen placed on top: the dashboard waits under a dim, as the
+    // world on top does while the bottom holds the game. One dim only, the
+    // idle one is darker.
     if (surface == MuiSurface::Bottom && muiBottomDimmed()) {
         muiFillRect(context.screen, muiRgb(0, 190));
+    } else if (surface == MuiSurface::Bottom && muiTopHoldsGame() && mainIsPlaying()) {
+        muiFillRect(context.screen, muiRgb(0, 150));
     }
     if (surface == MuiSurface::Top && settings.touch.top_scanlines) {
         for (float y = 0; y < context.screen.h; y += 4.0f)

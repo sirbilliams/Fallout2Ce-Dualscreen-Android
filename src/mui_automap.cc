@@ -56,8 +56,13 @@ namespace {
     // the edge.
     class AutomapScreen : public MuiScreen {
     public:
-        // Dual-screen devices: the bottom screen, the world stays on top.
-        MuiSurface surface() override { return muiGameScreenSurface(); }
+        // Dual-screen devices: the screen its placement setting picked when it opened.
+        MuiSurface surface() override { return muiPlacedSurface(this); }
+        bool gamePlacement(MuiGameScreen* which) override
+        {
+            *which = MuiGameScreen::Automap;
+            return true;
+        }
         AutomapScreen()
         {
             modal = true;

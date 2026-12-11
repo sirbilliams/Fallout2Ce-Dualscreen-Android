@@ -139,6 +139,7 @@ namespace {
 
         MuiSurface surface() override { return MuiSurface::Top; }
         bool coversScreen() override { return true; }
+        bool onlyShows() override { return true; }
         bool isActive() override
         {
             BarterView view;

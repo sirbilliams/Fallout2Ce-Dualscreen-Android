@@ -232,8 +232,9 @@ void muiNotifyRender(MuiContext& ui)
     // dual-screen device, where nothing is touchable under them (on the bottom
     // they covered tabs, slots and buttons).
     MuiSurface hudSurface = muiHudSurface();
-    // (A dialogue or barter drawn on the top screen keeps them on the bottom.)
-    bool topIsBusy = (gameDialogIsTalking() && settings.touch.dialogue_layout == 0) || (gameDialogIsInBarter() && settings.touch.barter_layout == 0);
+    // (A dialogue or barter drawn on the top screen, or a game screen placed
+    // there, keeps them on the bottom.)
+    bool topIsBusy = (gameDialogIsTalking() && settings.touch.dialogue_layout == 0) || (gameDialogIsInBarter() && settings.touch.barter_layout == 0) || muiTopHoldsGame();
     MuiSurface plateSurface = muiBottomActive() && !topIsBusy ? MuiSurface::Top : hudSurface;
     bool hudPass = ui.surface == hudSurface;
     bool platePass = ui.surface == plateSurface;

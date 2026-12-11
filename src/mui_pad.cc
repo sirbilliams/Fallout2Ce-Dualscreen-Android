@@ -39,7 +39,6 @@ namespace {
     Uint32 gTouchUpAt = 0;
 
     Uint32 gLastPadInput = 0;
-    bool gPreferTop = false;
     bool gMapUiFocus = false;
 
     bool gCursorVisible = false;
@@ -260,10 +259,14 @@ namespace {
         QuickUseScreen()
         {
             modal = true;
-            screenSurface = muiGameScreenSurface();
         }
 
-        MuiSurface surface() override { return screenSurface; }
+        MuiSurface surface() override { return muiPlacedSurface(this); }
+        bool gamePlacement(MuiGameScreen* which) override
+        {
+            *which = MuiGameScreen::Inventory;
+            return true;
+        }
 
         void back() override { finished = true; }
 
@@ -313,7 +316,7 @@ namespace {
                 }
                 muiDrawItemCell(ui, rect, items[index].item, items[index].quantity, pressed);
 
-                if (muiPadFocusId(screenSurface) == id) {
+                if (muiPadFocusId(ui.surface) == id) {
                     char name[256];
                     snprintf(name, sizeof(name), "%s", itemGetName(items[index].item));
                     muiDrawTextAligned(muiDecodeGameText(name), { cx - radius, cy - ui.dp(12.0f), radius * 2.0f, ui.dp(26.0f) }, ui.dp(16.0f), theme.text, MuiAlign::Center, MuiAlign::Center);
@@ -340,10 +343,17 @@ namespace {
             }
         }
 
-        MuiSurface screenSurface = MuiSurface::Top;
         std::vector<MuiListItem> items;
         bool nothing = false;
     };
+
+    // [surface] has something the pad can act on: a widget, a scroll area or
+    // a pan and zoom view of its interactive screen (last frame).
+    bool padCanFocus(MuiSurface surface)
+    {
+        MuiRect rect;
+        return !muiPadWidgets(surface).empty() || !muiPadScrollAreas(surface).empty() || muiPadPanZoomRect(surface, &rect);
+    }
 
 } // namespace
 
@@ -360,7 +370,11 @@ bool muiPadUiTarget(MuiSurface* surface)
     bool bottomModal = muiBottomActive() && muiHasModalOn(MuiSurface::Bottom);
     bool topModal = muiHasModalOn(MuiSurface::Top);
     if (bottomModal && topModal) {
-        *surface = gPreferTop ? MuiSurface::Top : MuiSurface::Bottom;
+        MuiScreen* modal = muiTopmostModal();
+        if (modal == nullptr) {
+            return false;
+        }
+        *surface = muiPlacementPadTarget(modal->padFocusOtherSurface, padCanFocus(MuiSurface::Top), padCanFocus(MuiSurface::Bottom));
         return true;
     }
     if (bottomModal) {
@@ -386,7 +400,18 @@ bool muiPadSwitchFocus()
     bool bottomModal = muiBottomActive() && muiHasModalOn(MuiSurface::Bottom);
     bool topModal = muiHasModalOn(MuiSurface::Top);
     if (bottomModal && topModal) {
-        gPreferTop = !gPreferTop;
+        MuiSurface current;
+        MuiScreen* modal = muiTopmostModal();
+        if (modal == nullptr || !muiPadUiTarget(&current)) {
+            return false;
+        }
+        // Never to a screen that only shows (barter's head on top, the
+        // creation sheet): the focus would have nothing to land on.
+        MuiSurface other = current == MuiSurface::Top ? MuiSurface::Bottom : MuiSurface::Top;
+        if (!padCanFocus(other)) {
+            return false;
+        }
+        modal->padFocusOtherSurface = other == MuiSurface::Top;
         return true;
     }
     if (bottomModal || topModal) {

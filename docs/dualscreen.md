@@ -121,6 +121,9 @@ Setting 0 for either keeps the whole screen on the top (phones and single-screen
 | World map | the world map, large | towns, car, travel controls |
 | Called shot, use item on, quantity, elevator | world, dimmed | the picker |
 | Main menu, load / save, options, movies, slides | the screen (full) | idle panel |
+| Character creation (new game) | character selection | the editor |
+
+Which screen the game screens above open on is a setting per screen ([screen-placement.md](screen-placement.md)); the table shows the defaults. By default character creation is the usual one-screen editor on the bottom. The quantity picker opens over the screen that asked for it, wherever that is placed. A game screen placed on top dims the bottom's dashboard and blocks its buttons; other screens on top (the game menu, dialog boxes, the action menu) don't.
 
 ### 3. Combat (turn-based)
 

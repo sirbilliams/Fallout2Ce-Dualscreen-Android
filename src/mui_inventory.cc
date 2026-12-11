@@ -66,8 +66,13 @@ namespace {
     // `inventoryQueueAction`).
     class InventoryScreen : public MuiScreen {
     public:
-        // Dual-screen devices: the bottom screen, the world stays on top.
-        MuiSurface surface() override { return muiGameScreenSurface(); }
+        // Dual-screen devices: the screen its placement setting picked when it opened.
+        MuiSurface surface() override { return muiPlacedSurface(this); }
+        bool gamePlacement(MuiGameScreen* which) override
+        {
+            *which = MuiGameScreen::Inventory;
+            return true;
+        }
         InventoryScreen()
         {
             modal = true;
@@ -80,6 +85,9 @@ namespace {
             InventoryView view;
             bool active = muiIsEnabled() && inventoryGetView(&view);
             if (active && !wasActive) {
+                // Kept pushed while closed: placed as it opens.
+                muiPlaceGameScreen(this);
+                padFocusOtherSurface = false;
                 filter = MuiItemFilterState();
                 selected = nullptr;
                 examinedVersion = view.examinedVersion;
