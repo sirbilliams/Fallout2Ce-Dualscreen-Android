@@ -23,6 +23,7 @@ bool combatSaveIsSafe();
 bool _combat_safety_invalidate_weapon(Object* attacker, Object* weapon, HitMode hitMode, Object* defender, int* safeDistancePtr);
 bool _combatTestIncidentalHit(Object* attacker, Object* defender, Object* attackerFriend, Object* weapon);
 Object* _combat_whose_turn();
+void combatSetTurnObject(Object* critter);
 void _combat_data_init(Object* obj);
 Object* aiInfoGetFriendlyDead(Object* obj);
 int aiInfoSetFriendlyDead(Object* a1, Object* a2);
@@ -38,7 +39,16 @@ void _combat(CombatStartData* csd);
 void attackInit(Attack* attack, Object* attacker, Object* defender, HitMode hitMode, HitLocation hitLocation);
 int _combat_attack(Object* attacker, Object* defender, HitMode hitMode, HitLocation hitLocation);
 int _combat_bullet_start(const Object* attacker, const Object* target);
-void _compute_explosion_on_extras(Attack* attack, bool isFromAttacker, bool isGrenade, bool noDamage);
+// SFALL: HOOK_ONEXPLOSION - Run: scripts see whether damage is dealt, Skip:
+// the AI weighing its weapons, Explode: action_explode (its check counts as
+// damage, as in sfall).
+enum class ExplosionHook {
+    Run,
+    Skip,
+    Explode,
+};
+
+bool _compute_explosion_on_extras(Attack* attack, bool isFromAttacker, bool isGrenade, bool noDamage, ExplosionHook hook = ExplosionHook::Run);
 // CE: Combat panel (mui_combat_panel.cc): the part an aimed attack goes for
 // (-1 - ask as the game does).
 void combatSetPresetHitLocation(int location);
@@ -86,6 +96,7 @@ void _combat_delete_critter(Object* obj);
 void _combatKillCritterOutsideCombat(Object* critter_obj, char* msg);
 
 int combatGetTargetHighlight();
+void combatSetTargetHighlight(int value);
 int criticalsGetValue(KillType killType, HitLocation hitLocation, CriticalEffect effect, CriticalHitDataMember dataMember);
 void criticalsSetValue(KillType killType, HitLocation hitLocation, CriticalEffect effect, CriticalHitDataMember dataMember, int value);
 void criticalsResetValue(KillType killType, HitLocation hitLocation, CriticalEffect effect, CriticalHitDataMember dataMember);

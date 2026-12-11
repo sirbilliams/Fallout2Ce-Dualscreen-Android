@@ -1087,13 +1087,17 @@ bool sfallArraysLoad(File* stream)
     // Pre-3.4 saves can end immediately after the old (zero) count.
     // Match sfall's LoadArrays: absence of the new section is valid, but a
     // partial count or truncated elements in a present section are not.
-    if (fileTell(stream) == fileGetSize(stream)) return true;
+    long size = xfileGetSize(stream);
+    if (fileTell(stream) == size) return true;
 
     int count;
     if (fileRead(&count, sizeof(count), 1, stream) != 1) return false;
     if (count < 0) return false;
     if (count == 0) return true;
-    if (count > ARRAY_MAX_SIZE) return false; // sanity bound against corrupt data
+    long remaining = size - fileTell(stream);
+    if (remaining < 0 || count > ARRAY_MAX_SIZE || count > remaining / 16) {
+        return false;
+    }
 
     for (int i = 0; i < count; i++) {
         ArrayElement key;
@@ -1104,7 +1108,10 @@ bool sfallArraysLoad(File* stream)
 
         int elCount;
         if (fileRead(&elCount, sizeof(elCount), 1, stream) != 1) return false;
-        if (elCount < 0 || elCount > ARRAY_MAX_SIZE * 2) return false; // sanity bound
+        remaining = size - fileTell(stream);
+        if (remaining < 0 || elCount < 0 || elCount > ARRAY_MAX_SIZE * 2 || elCount > remaining / 8) {
+            return false;
+        }
         if ((flags & SFALL_ARRAYFLAG_ASSOC) != 0 && elCount % 2 != 0) return false;
 
         std::vector<ArrayElement> elements;

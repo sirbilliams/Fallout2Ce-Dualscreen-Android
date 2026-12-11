@@ -13,6 +13,8 @@
 #include "game.h"
 #include "interface.h"
 #include "interpreter_extra.h"
+#include "map.h"
+#include "object.h"
 #include "queue.h"
 #include "random.h"
 #include "scripts.h"
@@ -246,8 +248,17 @@ bool scriptHooks_StdProcedure(int procedureNumber, Object* self, Object* source,
     return hook.getReturnValueAt(0).asInt() == -1;
 }
 
+struct TargetPreview {
+    bool active = false;
+    int originalId = -1;
+    int targetId = -1;
+};
+
+static TargetPreview gMousePreview;
+
 static void scriptHooksClear()
 {
+    gMousePreview = {};
     for (auto& hooks : scriptHooks) {
         hooks.clear();
     }
@@ -1231,6 +1242,162 @@ bool scriptHooks_InvenWield(Object* critter, Object* item, InvenSlot slot, int i
 
     int     ret0 - overrides the result of engine function
 */
+/*
+Runs after the game rolls a check (attacks, skills, stealing).
+
+int arg0 - the event: 1 - an attack's hit, 2 - a burst's bullet, 3 - a skill
+           check, 4 - Repair, 5 - Doctor, 6 - stealing, 7 - the target
+           catching the thief
+int arg1 - the result: 0 - critical failure, 1 - failure, 2 - success,
+           3 - critical success
+int arg2 - the chance
+int arg3 - the bonus to the critical chance
+int arg4 - the chance minus the die roll
+
+int ret0 - the result instead
+*/
+int scriptHooks_RollCheck(int event, int roll, int chance, int bonus, int delta)
+{
+    ScriptHookCall hook(HOOK_ROLLCHECK, 1, { event, roll, chance, bonus, delta });
+    hook.call();
+    if (hook.numReturnValues() > 0) {
+        roll = hook.getReturnValueAt(0).asInt();
+    }
+    return roll;
+}
+
+/*
+Runs when a script sets a global variable (op set_global_var).
+
+int arg0 - the variable's number
+int arg1 - the value
+
+int ret0 - the value to set instead
+*/
+int scriptHooks_SetGlobalVar(int var, int value)
+{
+    // As sfall: not while this hook's own scripts set one.
+    ScriptHookCall* current = ScriptHookCall::current();
+    if (current != nullptr && current->hookType() == HOOK_SETGLOBALVAR) {
+        return value;
+    }
+
+    ScriptHookCall hook(HOOK_SETGLOBALVAR, 1, { var, value });
+    hook.call();
+    if (hook.numReturnValues() > 0) {
+        value = hook.getReturnValueAt(0).asInt();
+    }
+    return value;
+}
+
+/*
+Runs when the light of the map or of an object is set.
+
+Obj  arg0 - the object, or -1 for the map
+int  arg1 - the light's intensity
+int  arg2 - the light's radius (-1 for the map)
+
+int ret0 - the intensity to set instead (negative is 0)
+int ret1 - the radius to set instead (objects only; negative is 0)
+*/
+bool scriptHooks_SetLighting(Object* object, int* intensityPtr, int* distancePtr)
+{
+    ScriptHookCall* current = ScriptHookCall::current();
+    if ((current != nullptr && current->hookType() == HOOK_SETLIGHTING)
+        || scriptHooks[HOOK_SETLIGHTING].empty()) {
+        return false;
+    }
+
+    ProgramValue target = object != nullptr ? ProgramValue(object) : ProgramValue(-1);
+    ScriptHookCall hook(HOOK_SETLIGHTING, 2, { target, *intensityPtr, object != nullptr ? *distancePtr : -1 });
+    hook.call();
+    if (hook.numReturnValues() > 0) {
+        *intensityPtr = std::max(hook.getReturnValueAt(0).asInt(), 0);
+        if (hook.numReturnValues() > 1 && object != nullptr) {
+            *distancePtr = std::max(hook.getReturnValueAt(1).asInt(), 0);
+        }
+    }
+    return true;
+}
+
+/*
+Runs when an explosion checks a tile around the blast for an object to hit.
+
+int  arg0 - 1 when only checked (no damage dealt: AI weighing a throw), 0 otherwise
+Obj  arg1 - the attacker
+int  arg2 - the blast's tile
+int  arg3 - the tile checked
+Obj  arg4 - the object found there (0 for none)
+Obj  arg5 - the object not counted (the target or the attacker)
+int  arg6 - 1 when the explosive is thrown
+
+Obj ret0 - the object to hit there instead (0 for none)
+*/
+bool scriptHooks_OnExplosion(bool isCheck, Object* attacker, int targetTile, int tile, Object** object, Object* excluded, bool isThrowing)
+{
+    if (scriptHooks[HOOK_ONEXPLOSION].empty()) {
+        return false;
+    }
+    ScriptHookCall hook(HOOK_ONEXPLOSION, 1, { isCheck ? 1 : 0, attacker, targetTile, tile, *object, excluded, isThrowing ? 1 : 0 });
+    hook.call();
+    if (hook.numReturnValues() > 0) {
+        const auto& value = hook.getReturnValueAt(0);
+        *object = value.isPointer() ? value.asObject() : nullptr;
+    }
+    return true;
+}
+
+/*
+Runs in targeting mode when the player points at the object under the mouse
+and when he clicks it.
+
+int  arg0 - 0 pointing, 1 clicking
+int  arg1 - 1 when the game counts the object as a target
+Obj  arg2 - the object under the mouse
+
+Obj ret0 - the target instead: 0 - the game's, -1 - none, or an object (kept
+           for the click that follows)
+*/
+Object* scriptHooks_TargetObject(bool click, bool valid, Object* object, bool touch)
+{
+    if (scriptHooks[HOOK_TARGETOBJECT].empty()) {
+        return valid ? object : nullptr;
+    }
+
+    int originalId = object != nullptr ? object->id : -1;
+    if (!touch) {
+        if (click && gMousePreview.active && gMousePreview.originalId == originalId) {
+            object = gMousePreview.targetId != -1 ? objectFindById(gMousePreview.targetId) : nullptr;
+            valid = object != nullptr;
+        }
+        gMousePreview = {};
+    }
+
+    ProgramValue target = object != nullptr ? ProgramValue(object) : ProgramValue(0);
+    ScriptHookCall hook(HOOK_TARGETOBJECT, 1, { click ? 1 : 0, valid ? 1 : 0, target });
+    ObjectRef original(valid ? object : nullptr);
+    if (!valid) {
+        object = nullptr;
+    }
+    hook.call();
+
+    bool overrideTarget = false;
+    if (hook.numReturnValues() > 0) {
+        const ScriptHookValue& returned = hook.getReturnValueAt(0);
+        overrideTarget = !returned.isInt() || returned.asInt() != 0;
+        if (overrideTarget) {
+            object = returned.isPointer() ? returned.asObject() : nullptr;
+        }
+    }
+    if (object != nullptr && (!objectIsOnMap(object) || object->elevation != gElevation || (!overrideTarget && object != original.get()))) {
+        object = nullptr;
+    }
+    if (!touch && !click && overrideTarget) {
+        gMousePreview = { true, originalId, object != nullptr ? object->id : -1 };
+    }
+    return object;
+}
+
 bool scriptHooks_CanUseWeapon(bool result, Object* critter, Object* weapon, HitMode hitMode)
 {
     ScriptHookCall hook(HOOK_CANUSEWEAPON, 1, { critter, weapon, hitMode, result ? 1 : 0 });

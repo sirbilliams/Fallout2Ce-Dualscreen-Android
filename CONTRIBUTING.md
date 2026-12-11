@@ -10,7 +10,7 @@ The project uses CMake, so building mostly comes down to picking the right prese
 
 ## Commandline arguments
 
-- `--scan-unimplemented` - do an analysis of opcodes and hooks used by loaded mods
+- `--scan-unimplemented` - do an analysis of opcodes and hooks used by loaded mods (see [SFALL_COMPATIBILITY.md](SFALL_COMPATIBILITY.md#checking-a-mod) for `--scan-unimplemented-folder=`, `--scan-unimplemented-exit` and `--scan-unimplemented-report=`)
 - `--dev-load-game=1` - load the given save game automatically (useful for LLM automation)
 - `--dev-endgame` - after a new or loaded game starts, trigger the normal `endgame_slideshow` request
 - `--dev-endgame-movie` - after a new or loaded game starts, run the `endgame_movie` sequence directly

@@ -11,6 +11,7 @@
 #include "object.h"
 #include "proto_instance.h"
 #include "settings.h"
+#include "sfall_script_hooks.h"
 #include "tile.h"
 
 namespace fallout {
@@ -151,11 +152,14 @@ int playerMoveTo(int tile, bool alternate)
         : dudeMoveToTile(tile, actionPoints);
 }
 
-void playerAttack(Object* target)
+bool playerAttack(Object* target, bool valid)
 {
-    if (target != nullptr) {
-        _combat_attack_this(target);
+    target = scriptHooks_TargetObject(true, valid, target);
+    if (target == nullptr) {
+        return false;
     }
+    _combat_attack_this(target);
+    return true;
 }
 
 void playerUseActiveItemOn(Object* target)

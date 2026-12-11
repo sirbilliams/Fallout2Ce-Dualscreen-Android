@@ -98,6 +98,8 @@ void dudeEnableState(DudeState state);
 void dudeToggleState(DudeState state);
 bool dudeHasState(DudeState state);
 int sneakEventProcess(Object* obj, void* data);
+int dudeGetSneakWorking();
+void dudeSetSneakWorking(int working);
 int critterDisableSneak(Object* obj, void* data);
 bool dudeIsSneaking();
 int knockoutEventProcess(Object* obj, void* data);

@@ -1,5 +1,7 @@
 #include "object.h"
 
+#include "party_control.h"
+
 #ifdef FALLOUT_HD
 #include "hd/draw_recorder.h"
 #include "hd/hd.h"
@@ -24,6 +26,7 @@
 #include "draw.h"
 #include "game.h"
 #include "game_mouse.h"
+#include "hero_appearance.h"
 #include "item.h"
 #include "light.h"
 #include "map.h"
@@ -34,6 +37,7 @@
 #include "proto_instance.h"
 #include "scripts.h"
 #include "settings.h"
+#include "sfall_script_hooks.h"
 #include "svga.h"
 #include "text_object.h"
 #include "tile.h"
@@ -98,6 +102,26 @@ static int* _offsetTable[2] = {
     nullptr,
     nullptr,
 };
+
+// CE: `offsetTable` as hex columns and rows. The update area can be larger
+// than the map (a 3840x2160 buffer), so its hexes are not all tiles: a
+// scan adds these to the corner's hex and keeps what is in the grid.
+struct HexOffset {
+    int column;
+    int row;
+};
+static std::vector<HexOffset> gHexOffsetTable[2];
+
+// The tile at [offset] from the hex ([column], [row]), -1 outside the grid.
+static int objectScanTile(int column, int row, const HexOffset& offset)
+{
+    column += offset.column;
+    row += offset.row;
+    if (column < 0 || column >= HEX_GRID_WIDTH || row < 0 || row >= HEX_GRID_HEIGHT) {
+        return -1;
+    }
+    return HEX_GRID_WIDTH * row + column;
+}
 
 // 0x519618 offsetDivTable
 static int* _offsetDivTable = nullptr;
@@ -796,12 +820,12 @@ int objectSaveAll(File* stream)
                     whoHitMe = objectPrepareWhoHitMeForSave(combatData);
                 }
 
-                if (objectWrite(object, stream) == -1) {
-                    return -1;
-                }
-
-                if (ProtoId(object).objectType() == OBJ_TYPE_CRITTER) {
+                int result = objectWrite(object, stream);
+                if (combatData != nullptr) {
                     combatData->whoHitMe = whoHitMe;
+                }
+                if (result == -1) {
+                    return -1;
                 }
 
                 Inventory* inventory = &(object->data.inventory);
@@ -822,17 +846,23 @@ int objectSaveAll(File* stream)
         }
 
         long pos = fileTell(stream);
-        fileSeek(stream, objectCountAtElevationPos, SEEK_SET);
-        fileWriteInt32(stream, objectCountAtElevation);
-        fileSeek(stream, pos, SEEK_SET);
+        if (pos == -1 || objectCountAtElevationPos == -1
+            || fileSeek(stream, objectCountAtElevationPos, SEEK_SET) != 0
+            || fileWriteInt32(stream, objectCountAtElevation) == -1
+            || fileSeek(stream, pos, SEEK_SET) != 0) {
+            return -1;
+        }
 
         objectCount += objectCountAtElevation;
     }
 
     long pos = fileTell(stream);
-    fileSeek(stream, objectCountPos, SEEK_SET);
-    fileWriteInt32(stream, objectCount);
-    fileSeek(stream, pos, SEEK_SET);
+    if (pos == -1 || objectCountPos == -1
+        || fileSeek(stream, objectCountPos, SEEK_SET) != 0
+        || fileWriteInt32(stream, objectCount) == -1
+        || fileSeek(stream, pos, SEEK_SET) != 0) {
+        return -1;
+    }
 
     return 0;
 }
@@ -854,7 +884,9 @@ void _obj_render_pre_roof(Rect* rect, int elevation)
     int minY = updatedRect.top - 240;
     int maxX = updatedRect.right + 320;
     int maxY = updatedRect.bottom + 240;
-    int upperLeftTile = tileFromScreenXY(minX, minY, true);
+    int upperLeftColumn;
+    int upperLeftRow;
+    tileHexFromScreenXY(minX, minY, &upperLeftColumn, &upperLeftRow);
     int updateAreaHexWidth = (maxX - minX + 1) / 32;
     int updateAreaHexHeight = (maxY - minY + 1) / 12;
     int parity = gCenterTile & 1;
@@ -879,7 +911,7 @@ void _obj_render_pre_roof(Rect* rect, int elevation)
     for (int i = 0; i < gObjectsUpdateAreaHexSize; i++) {
         int offsetIndex = _orderTable[parity][i];
         if (updateAreaHexHeight > _offsetDivTable[offsetIndex] && updateAreaHexWidth > _offsetModTable[offsetIndex]) {
-            int tile = upperLeftTile + _offsetTable[parity][offsetIndex];
+            int tile = objectScanTile(upperLeftColumn, upperLeftRow, gHexOffsetTable[parity][offsetIndex]);
             ObjectListNode* objectListNode = hexGridTileIsValid(tile)
                 ? gObjectListHeadByTile[tile]
                 : nullptr;
@@ -1185,53 +1217,62 @@ int objectCreateWithFrmIdProtoId(Object** objectPtr, const FrmId& frmId, const P
         return 0;
     }
 
-    objectSetLight(objectListNode->obj, proto->lightDistance, proto->lightIntensity, nullptr);
-
-    if ((proto->flags & PROTO_FLAG_FLAT) != PROTO_FLAG_NONE) {
-        _obj_toggle_flat(objectListNode->obj, nullptr);
+    ObjectRef object(objectListNode->obj);
+    auto protoFlags = proto->flags;
+    objectSetLight(object.get(), proto->lightDistance, proto->lightIntensity, nullptr);
+    if (object.get() == nullptr || !objectIsOnMap(object.get(), true)) {
+        if (objectPtr != nullptr) {
+            *objectPtr = nullptr;
+        }
+        return -1;
     }
 
-    if ((proto->flags & PROTO_FLAG_NO_BLOCK) != PROTO_FLAG_NONE) {
-        objectListNode->obj->flags |= OBJECT_NO_BLOCK;
+    Object* obj = object.get();
+    if ((protoFlags & PROTO_FLAG_FLAT) != PROTO_FLAG_NONE) {
+        _obj_toggle_flat(obj, nullptr);
     }
 
-    if ((proto->flags & PROTO_FLAG_MULTIHEX) != PROTO_FLAG_NONE) {
-        objectListNode->obj->flags |= OBJECT_MULTIHEX;
+    if ((protoFlags & PROTO_FLAG_NO_BLOCK) != PROTO_FLAG_NONE) {
+        obj->flags |= OBJECT_NO_BLOCK;
     }
 
-    if ((proto->flags & PROTO_FLAG_TRANS_NONE) != PROTO_FLAG_NONE) {
-        objectListNode->obj->flags |= OBJECT_TRANS_NONE;
+    if ((protoFlags & PROTO_FLAG_MULTIHEX) != PROTO_FLAG_NONE) {
+        obj->flags |= OBJECT_MULTIHEX;
+    }
+
+    if ((protoFlags & PROTO_FLAG_TRANS_NONE) != PROTO_FLAG_NONE) {
+        obj->flags |= OBJECT_TRANS_NONE;
     } else {
-        if ((proto->flags & PROTO_FLAG_TRANS_WALL) != PROTO_FLAG_NONE) {
-            objectListNode->obj->flags |= OBJECT_TRANS_WALL;
-        } else if ((proto->flags & PROTO_FLAG_TRANS_GLASS) != PROTO_FLAG_NONE) {
-            objectListNode->obj->flags |= OBJECT_TRANS_GLASS;
-        } else if ((proto->flags & PROTO_FLAG_TRANS_STEAM) != PROTO_FLAG_NONE) {
-            objectListNode->obj->flags |= OBJECT_TRANS_STEAM;
-        } else if ((proto->flags & PROTO_FLAG_TRANS_ENERGY) != PROTO_FLAG_NONE) {
-            objectListNode->obj->flags |= OBJECT_TRANS_ENERGY;
-        } else if ((proto->flags & PROTO_FLAG_TRANS_RED) != PROTO_FLAG_NONE) {
-            objectListNode->obj->flags |= OBJECT_TRANS_RED;
+        if ((protoFlags & PROTO_FLAG_TRANS_WALL) != PROTO_FLAG_NONE) {
+            obj->flags |= OBJECT_TRANS_WALL;
+        } else if ((protoFlags & PROTO_FLAG_TRANS_GLASS) != PROTO_FLAG_NONE) {
+            obj->flags |= OBJECT_TRANS_GLASS;
+        } else if ((protoFlags & PROTO_FLAG_TRANS_STEAM) != PROTO_FLAG_NONE) {
+            obj->flags |= OBJECT_TRANS_STEAM;
+        } else if ((protoFlags & PROTO_FLAG_TRANS_ENERGY) != PROTO_FLAG_NONE) {
+            obj->flags |= OBJECT_TRANS_ENERGY;
+        } else if ((protoFlags & PROTO_FLAG_TRANS_RED) != PROTO_FLAG_NONE) {
+            obj->flags |= OBJECT_TRANS_RED;
         }
     }
 
-    if ((proto->flags & PROTO_FLAG_LIGHT_THRU) != PROTO_FLAG_NONE) {
-        objectListNode->obj->flags |= OBJECT_LIGHT_THRU;
+    if ((protoFlags & PROTO_FLAG_LIGHT_THRU) != PROTO_FLAG_NONE) {
+        obj->flags |= OBJECT_LIGHT_THRU;
     }
 
-    if ((proto->flags & PROTO_FLAG_SHOOT_THRU) != PROTO_FLAG_NONE) {
-        objectListNode->obj->flags |= OBJECT_SHOOT_THRU;
+    if ((protoFlags & PROTO_FLAG_SHOOT_THRU) != PROTO_FLAG_NONE) {
+        obj->flags |= OBJECT_SHOOT_THRU;
     }
 
-    if ((proto->flags & PROTO_FLAG_WALL_TRANS_END) != PROTO_FLAG_NONE) {
-        objectListNode->obj->flags |= OBJECT_WALL_TRANS_END;
+    if ((protoFlags & PROTO_FLAG_WALL_TRANS_END) != PROTO_FLAG_NONE) {
+        obj->flags |= OBJECT_WALL_TRANS_END;
     }
 
-    if ((proto->flags & PROTO_FLAG_NO_HIGHLIGHT) != PROTO_FLAG_NONE) {
-        objectListNode->obj->flags |= OBJECT_NO_HIGHLIGHT;
+    if ((protoFlags & PROTO_FLAG_NO_HIGHLIGHT) != PROTO_FLAG_NONE) {
+        obj->flags |= OBJECT_NO_HIGHLIGHT;
     }
 
-    objectSetScriptFromProto(objectListNode->obj, &(objectListNode->obj->sid));
+    objectSetScriptFromProto(obj, &(obj->sid));
 
     return 0;
 }
@@ -2003,6 +2044,14 @@ int objectSetLight(Object* obj, int lightDistance, int lightIntensity, Rect* rec
         return -1;
     }
 
+    // SFALL: HOOK_SETLIGHTING can remove the object.
+    ObjectRef live(obj);
+    bool placed = obj->tile != -1;
+    if (scriptHooks_SetLighting(obj, &lightIntensity, &lightDistance)
+        && (live.get() == nullptr || (placed && !objectIsOnMap(live.get())))) {
+        return -1;
+    }
+
     int rc = _obj_turn_off_light(obj, rect);
     if (lightIntensity > 0) {
         obj->lightDistance = std::min(lightDistance, 8);
@@ -2358,6 +2407,55 @@ bool _obj_portal_is_walk_thru(Object* obj)
     }
 
     return (proto->scenery.data.generic.genericFlags & 0x04) != 0;
+}
+
+ObjectRef* ObjectRef::_head = nullptr;
+
+ObjectRef::ObjectRef(Object* object)
+    : _object(object)
+    , _next(_head)
+{
+    _head = this;
+}
+
+ObjectRef::~ObjectRef()
+{
+    ObjectRef** link = &_head;
+    while (*link != this) {
+        link = &(*link)->_next;
+    }
+    *link = _next;
+}
+
+void ObjectRef::onFree(Object* object)
+{
+    for (ObjectRef* ref = _head; ref != nullptr; ref = ref->_next) {
+        if (ref->_object == object) {
+            ref->_object = nullptr;
+        }
+    }
+}
+
+bool objectIsOnMap(const Object* object, bool includeUnplaced)
+{
+    if (object == nullptr) {
+        return false;
+    }
+    if (includeUnplaced) {
+        for (auto* node = gObjectListHead; node != nullptr; node = node->next) {
+            if (node->obj == object) {
+                return true;
+            }
+        }
+    }
+    for (auto* head : gObjectListHeadByTile) {
+        for (auto* node = head; node != nullptr; node = node->next) {
+            if (node->obj == object) {
+                return true;
+            }
+        }
+    }
+    return false;
 }
 
 // 0x48B2E8 objFindObjPtrFromID
@@ -2718,6 +2816,46 @@ Object* _obj_blocking_at(Object* excludeObj, int tile, int elev)
                     }
                 }
                 objectListNode = objectListNode->next;
+            }
+        }
+    }
+
+    return nullptr;
+}
+
+// SFALL: Tilemap::obj_path_blocking_at - as obj_blocking_at, but critters
+// don't block (a path that may go through them).
+Object* objectPathBlockingAt(Object* excludeObj, int tile, int elev)
+{
+    if (!hexGridTileIsValid(tile)) {
+        return nullptr;
+    }
+
+    auto blocks = [&](Object* obj) {
+        if (obj->elevation != elev || obj == excludeObj
+            || (obj->flags & OBJECT_HIDDEN) != OBJECT_NONE
+            || (obj->flags & OBJECT_NO_BLOCK) != OBJECT_NONE) {
+            return false;
+        }
+        ObjectType type = FrmId(obj).objectType();
+        return type == OBJ_TYPE_SCENERY || type == OBJ_TYPE_WALL;
+    };
+
+    for (ObjectListNode* node = gObjectListHeadByTile[tile]; node != nullptr; node = node->next) {
+        if (blocks(node->obj)) {
+            return node->obj;
+        }
+    }
+
+    // Multihex objects on the tiles around.
+    for (Rotation rotation = ROTATION_FIRST; rotation < ROTATION_COUNT; rotation++) {
+        int neighbour = tileGetTileInDirection(tile, rotation, 1);
+        if (!hexGridTileIsValid(neighbour)) {
+            continue;
+        }
+        for (ObjectListNode* node = gObjectListHeadByTile[neighbour]; node != nullptr; node = node->next) {
+            if ((node->obj->flags & OBJECT_MULTIHEX) != OBJECT_NONE && blocks(node->obj)) {
+                return node->obj;
             }
         }
     }
@@ -3489,7 +3627,9 @@ ObjectFlags _obj_intersects_with(Object* object, int x, int y)
 // 0x48C5C4 obj_create_intersect_list
 int _obj_create_intersect_list(int x, int y, int elevation, ObjectType objectType, ObjectWithFlags** entriesPtr)
 {
-    int upperLeftTile = tileFromScreenXY(x - 320, y - 240, true);
+    int upperLeftColumn;
+    int upperLeftRow;
+    tileHexFromScreenXY(x - 320, y - 240, &upperLeftColumn, &upperLeftRow);
     *entriesPtr = nullptr;
 
     if (gObjectsUpdateAreaHexSize <= 0) {
@@ -3502,7 +3642,7 @@ int _obj_create_intersect_list(int x, int y, int elevation, ObjectType objectTyp
     for (int index = 0; index < gObjectsUpdateAreaHexSize; index++) {
         int offsetIndex = _orderTable[parity][index];
         if (_offsetDivTable[offsetIndex] < 30 && _offsetModTable[offsetIndex] < 20) {
-            int tile = _offsetTable[parity][offsetIndex] + upperLeftTile;
+            int tile = objectScanTile(upperLeftColumn, upperLeftRow, gHexOffsetTable[parity][offsetIndex]);
             ObjectListNode* objectListNode = hexGridTileIsValid(tile)
                 ? gObjectListHeadByTile[tile]
                 : nullptr;
@@ -3651,7 +3791,8 @@ void _obj_preload_art_cache(MapHeaderFlags flags)
         return;
     }
 
-    unsigned char arr[FrmId::kMaxFrameId + 1];
+    // SFALL: MoreTiles - every tile number (0x48C941...).
+    unsigned char arr[FrmId::kMaxTileFrameId + 1];
     memset(arr, 0, sizeof(arr));
 
     constexpr MapHeaderFlags kElevationFlags[ELEVATION_COUNT] = {
@@ -3712,7 +3853,7 @@ void _obj_preload_art_cache(MapHeaderFlags flags)
         }
     }
 
-    for (int i = FrmId::kMinFrameId; i <= FrmId::kMaxFrameId; i++) {
+    for (int i = FrmId::kMinFrameId; i <= FrmId::kMaxTileFrameId; i++) {
         if (arr[i] != 0) {
             if (artLock(static_cast<TileFrameId>(i), &cache_handle) != nullptr) {
                 artUnlock(cache_handle);
@@ -3758,12 +3899,21 @@ static int _obj_offset_table_init()
     }
 
     for (int parity = 0; parity < 2; parity++) {
-        int originTile = tileFromScreenXY(gObjectsUpdateAreaPixelBounds.left, gObjectsUpdateAreaPixelBounds.top);
-        if (originTile != -1) {
+        // CE: By column and row, so the tables are built wherever the
+        // area's corner is. The game left them unset with the corner
+        // outside the grid (an area larger than the map): nothing was
+        // drawn or found under the pointer then.
+        int originColumn;
+        int originRow;
+        tileHexFromScreenXY(gObjectsUpdateAreaPixelBounds.left, gObjectsUpdateAreaPixelBounds.top, &originColumn, &originRow);
+        {
             int* offsets = _offsetTable[gCenterTile & 1];
+            std::vector<HexOffset>& hexOffsets = gHexOffsetTable[gCenterTile & 1];
+            hexOffsets.clear();
+            hexOffsets.reserve(gObjectsUpdateAreaHexSize);
             int originTileX;
             int originTileY;
-            tileToScreenXY(originTile, &originTileX, &originTileY);
+            tileHexToScreenXY(originColumn, originRow, &originTileX, &originTileY);
 
             int parityShift = 16;
             originTileX += 16;
@@ -3775,13 +3925,13 @@ static int _obj_offset_table_init()
             int tileX = originTileX;
             for (int y = 0; y < gObjectsUpdateAreaHexHeight; y++) {
                 for (int x = 0; x < gObjectsUpdateAreaHexWidth; x++) {
-                    int tile = tileFromScreenXY(tileX, originTileY);
-                    if (tile == -1) {
-                        goto err;
-                    }
+                    int column;
+                    int row;
+                    tileHexFromScreenXY(tileX, originTileY, &column, &row);
 
                     tileX += 32;
-                    *offsets++ = tile - originTile;
+                    hexOffsets.push_back({ column - originColumn, row - originRow });
+                    *offsets++ = HEX_GRID_WIDTH * (row - originRow) + (column - originColumn);
                 }
 
                 tileX = parityShift + originTileX;
@@ -3833,6 +3983,9 @@ static void _obj_offset_table_exit()
         internal_free(_offsetDivTable);
         _offsetDivTable = nullptr;
     }
+
+    gHexOffsetTable[0].clear();
+    gHexOffsetTable[1].clear();
 
     if (_offsetTable[1] != nullptr) {
         internal_free(_offsetTable[1]);
@@ -4011,12 +4164,12 @@ static int _obj_save_obj(File* stream, Object* object)
         whoHitMe = objectPrepareWhoHitMeForSave(combatData);
     }
 
-    if (objectWrite(object, stream) == -1) {
-        return -1;
-    }
-
-    if (ProtoId(object).objectType() == OBJ_TYPE_CRITTER) {
+    int result = objectWrite(object, stream);
+    if (combatData != nullptr) {
         combatData->whoHitMe = whoHitMe;
+    }
+    if (result == -1) {
+        return -1;
     }
 
     Inventory* inventory = &(object->data.inventory);
@@ -4118,8 +4271,13 @@ int _obj_save_dude(File* stream)
     gDude->flags &= ~OBJECT_NO_SAVE;
     gDude->sid = -1;
 
+    // SFALL: Hero Appearance - the save keeps the normal art.
+    int heroFid = gDude->fid;
+    gDude->fid = heroAppearanceFidDown(heroFid);
+
     int rc = _obj_save_obj(stream, gDude);
 
+    gDude->fid = heroFid;
     gDude->sid = field_78;
     gDude->flags |= OBJECT_NO_SAVE;
 
@@ -4252,8 +4410,8 @@ static void objectDeallocate(Object** objectPtr)
         return;
     }
 
+    ObjectRef::onFree(*objectPtr);
     internal_free(*objectPtr);
-
     *objectPtr = nullptr;
 }
 
@@ -4413,10 +4571,12 @@ static int _obj_remove(ObjectListNode* a1, ObjectListNode* a2)
         return -1;
     }
 
+    partyControlOnObjectRemoved(a1->obj);
     _obj_inven_free(&(a1->obj->data.inventory));
 
     if (a1->obj->sid != -1) {
         scriptExecProc(a1->obj->sid, SCRIPT_PROC_DESTROY);
+        partyControlOnObjectRemoved(a1->obj);
         scriptRemove(a1->obj->sid);
     }
 
@@ -5276,7 +5436,8 @@ static void objectDrawOutline(Object* object, Rect* rect)
             animatedColorBandHeight = frameHeight;
             break;
         default:
-            color = COLOR_MAGENTA;
+            // SFALL: A colour from the game palette in bits 8-15 (0x48EE00).
+            color = (outlineType & 0xFF00) != 0 ? Color((outlineType >> 8) & 0xFF) : COLOR_MAGENTA;
             isOutlinePalleted = 0;
             animatedColorBandHeight = 0;
             break;

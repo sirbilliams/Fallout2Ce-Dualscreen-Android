@@ -126,9 +126,11 @@ typedef enum {
     // TODO: maybe combine with USESKILL?
     HOOK_USESKILLON = 35,
 
-    //    HOOK_ONEXPLOSION = 36,
+    // An explosion checks a tile for an object to hit. Allows to override it.
+    HOOK_ONEXPLOSION = 36,
     //    HOOK_SUBCOMBATDAMAGE = 37,
-    //    HOOK_SETLIGHTING = 38,
+    // A map's or an object's light is set. Allows to override it.
+    HOOK_SETLIGHTING = 38,
 
     // A continuous sneak check.
     HOOK_SNEAK = 39,
@@ -138,7 +140,9 @@ typedef enum {
     HOOK_STDPROCEDURE = 40,
     HOOK_STDPROCEDURE_END = 41,
 
-    //    HOOK_TARGETOBJECT = 42,
+    // The player points at or clicks a target in targeting mode. Allows to
+    // override the target.
+    HOOK_TARGETOBJECT = 42,
 
     // Random encounter occurs. Override map or cancel the encounter.
     HOOK_ENCOUNTER = 43,
@@ -381,6 +385,22 @@ void scriptHooks_BarterPrice(BarterPriceContext* ctx);
 FrmId scriptHooks_AdjustFid(const FrmId& vanillaFrmId, const FrmId& modifiedFrmId);
 bool scriptHooks_InvenWield(Object* critter, Object* item, InvenSlot slot, int isWield, int isRemove, bool filterInactiveHand = true);
 bool scriptHooks_CanUseWeapon(bool result, Object* critter, Object* weapon, HitMode hitMode);
+// A roll ([event], random.h) gave [roll] (Roll): the roll to count.
+int scriptHooks_RollCheck(int event, int roll, int chance, int bonus, int delta);
+// A script sets global variable [var] (op set_global_var): the value to set.
+int scriptHooks_SetGlobalVar(int var, int value);
+// The light of [object] (nullptr: the map's, [distancePtr] unused) is set:
+// [intensityPtr] and [distancePtr] as the scripts change them.
+// Returns whether a script hook ran.
+bool scriptHooks_SetLighting(Object* object, int* intensityPtr, int* distancePtr);
+// An explosion checks [tile] (the blast at [targetTile] from [attacker],
+// [excluded] not counted): the object it hits there, [object] by default.
+// Returns whether a script hook ran. The target can change.
+bool scriptHooks_OnExplosion(bool isCheck, Object* attacker, int targetTile, int tile, Object** object, Object* excluded, bool isThrowing);
+// Targeting mode, the player pointing at ([click] false) or clicking on the
+// object under the mouse ([valid]: whether the game counts it as a target):
+// the target, nullptr for none.
+Object* scriptHooks_TargetObject(bool click, bool valid, Object* object, bool touch = false);
 
 } // namespace fallout
 

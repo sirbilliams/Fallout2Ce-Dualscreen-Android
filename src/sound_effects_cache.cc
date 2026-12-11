@@ -357,12 +357,16 @@ static int soundEffectsCacheReadDataImpl(int tag, int* sizePtr, unsigned char* d
     char* name;
     soundEffectsListGetFilePath(tag, &name);
 
-    if (dbGetFileContents(name, data)) {
-        internal_free(name);
+    File* stream = fileOpen(name, "rb", FileLookup::PhysicalOnly);
+    internal_free(name);
+    if (stream == nullptr) {
         return -1;
     }
-
-    internal_free(name);
+    bool read = size >= 0 && fileGetSize(stream) == size
+        && fileRead(data, 1, size, stream) == static_cast<size_t>(size);
+    if (fileClose(stream) != 0 || !read) {
+        return -1;
+    }
 
     *sizePtr = size;
 

@@ -1,9 +1,12 @@
 #include "map.h"
 
+#include "party_control.h"
+
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>
 
+#include <algorithm>
 #include <vector>
 
 #include "animation.h"
@@ -42,10 +45,12 @@
 #include "scripts.h"
 #include "settings.h"
 #include "sfall_callbacks.h"
+#include "sfall_config.h"
 #include "svga.h"
 #include "text_object.h"
 #include "tile.h"
 #include "tile_hires_stencil.h"
+#include "touch_controls.h"
 #include "window_manager.h"
 #include "window_manager_private.h"
 #include "world_view.h"
@@ -53,8 +58,19 @@
 
 namespace fallout {
 
+MapTileEncoding gUnmarkedSavedMapTileEncoding = MapTileEncoding::Legacy12;
+bool gSavedMapsUseMoreTiles = false;
+static MapTileEncoding gLoadedMapTileEncoding = MapTileEncoding::Legacy12;
+
+MapTileEncoding mapDefaultTileEncoding()
+{
+    return sfallConfigInt(SFALL_CONFIG_MISC_KEY, "MoreTiles", 0) == 1
+        ? MapTileEncoding::MoreTiles14
+        : MapTileEncoding::Legacy12;
+}
+
 const char* mapBuildPath(const char* name);
-static int mapLoad(File* stream);
+static int mapLoad(File* stream, const char* fileName);
 static int _map_age_dead_critters();
 static void _map_fix_critter_combat_data();
 static int _map_save_file(File* stream);
@@ -73,7 +89,7 @@ static int mapLocalVariablesLoad(File* stream);
 static void _map_place_dude_and_mouse();
 static void square_init();
 static void _square_reset();
-static int _square_load(File* stream, MapHeaderFlags flags);
+static int _square_load(File* stream, MapHeaderFlags flags, const char* fileName);
 static int mapHeaderWrite(MapHeader* ptr, File* stream);
 static int mapHeaderRead(MapHeader* ptr, File* stream);
 static void mapLoadTimerStart();
@@ -288,6 +304,8 @@ int isoInit()
 // 0x481ED4
 void isoReset()
 {
+    gUnmarkedSavedMapTileEncoding = mapDefaultTileEncoding();
+    gSavedMapsUseMoreTiles = false;
     // NOTE: Uninline.
     mapGlobalVariablesFree();
 
@@ -418,6 +436,7 @@ int mapSetElevation(int elevation)
     }
 
     if (elevation != gElevation) {
+        touchControlsClearSelection();
         wmMapMarkMapEntranceState(gMapHeader.index, elevation, 1);
     }
 
@@ -844,6 +863,8 @@ int mapSetEnteringLocation(int elevation, int tile_num, Rotation rotation)
 // 0x482938
 void mapNewMap()
 {
+    touchControlsClearSelection();
+    partyControlOnMapExit();
     mapEdgeFree();
     mapSetElevation(0);
     tileSetCenter(20100, TILE_SET_CENTER_FLAG_IGNORE_SCROLL_RESTRICTIONS);
@@ -853,6 +874,8 @@ void mapNewMap()
     gMapHeader.localVariablesCount = 0;
     gMapHeader.version = 20;
     gMapHeader.name[0] = '\0';
+    gMapHeader.field_3C[43] = 0;
+    gLoadedMapTileEncoding = mapDefaultTileEncoding();
     gMapHeader.enteringTile = 20100;
     _obj_remove_all();
     animationStop();
@@ -902,7 +925,7 @@ int mapLoadByName(char* fileName)
         const char* filePath = mapBuildPath(fileName);
         File* stream = fileOpen(filePath, "rb");
         if (stream != nullptr) {
-            rc = mapLoad(stream);
+            rc = mapLoad(stream, fileName);
             fileClose(stream);
         }
 
@@ -967,8 +990,9 @@ bool mapIsLoading()
     return gMapLoading;
 }
 
-static int mapLoad(File* stream)
+static int mapLoad(File* stream, const char* fileName)
 {
+    touchControlsClearSelection();
     int mapLoadSoundId = 0;
     if (!settings.system.executableIsMapper()) {
         _map_save_in_game(true);
@@ -1058,7 +1082,7 @@ static int mapLoad(File* stream)
         goto err;
     }
 
-    if (_square_load(stream, gMapHeader.flags) != 0) {
+    if (_square_load(stream, gMapHeader.flags, fileName) != 0) {
         goto err;
     }
 
@@ -1294,10 +1318,18 @@ static int _map_age_dead_critters()
         obj = objectFindNext();
     }
 
+    int corpseHours = 14 * 24;
+    int bloodHours = 21 * 24;
+    int corpseDays;
+    if (gSfallConfigInitialized && configGetInt(&gSfallConfig, SFALL_CONFIG_MISC_KEY, "CorpseDeleteTime", &corpseDays)) {
+        corpseHours = corpseDays <= 0 ? 12 : std::min(corpseDays, 13) * 24;
+        bloodHours = 14 * 24;
+    }
+
     int agingType;
-    if (hoursSinceLastVisit > 21 * 24) {
+    if (hoursSinceLastVisit > bloodHours) {
         agingType = 2;
-    } else if (hoursSinceLastVisit > 14 * 24) {
+    } else if (hoursSinceLastVisit > corpseHours) {
         agingType = 1;
     } else {
         return 0;
@@ -1509,14 +1541,24 @@ int _map_save(bool isInGame)
         const char* mapFilePath = mapBuildSavePath(gMapHeader.name);
         File* stream = fileOpen(mapFilePath, "wb");
         if (stream != nullptr) {
+            MapHeader previousHeader = gMapHeader;
             rc = _map_save_file(stream);
-            fileClose(stream);
+            if (fileClose(stream) != 0) {
+                rc = -1;
+            }
+            if (rc != 0) {
+                gMapHeader = previousHeader;
+            }
         } else {
             debugPrint("Unable to open %s to write!", gMapHeader.name);
         }
 
         if (rc == 0) {
             debugPrint("%s saved.", gMapHeader.name);
+
+            if (isInGame && gMapHeader.field_3C[43] == kMoreTilesMapSignature) {
+                gSavedMapsUseMoreTiles = true;
+            }
 
             if (!isInGame) {
                 // Write the edge (.EDG) alongside the map.
@@ -1547,8 +1589,14 @@ static int _map_save_file(File* stream)
         return -1;
     }
 
-    scriptsDisable();
+    struct RestoreScripts {
+        bool enabled = scriptsSetEnabled(false);
+        ~RestoreScripts() { scriptsSetEnabled(enabled); }
+    } restoreScripts;
 
+    int overrideBits = 0;
+    configGetInt(&gContentConfig, "map_tile_bits", gMapHeader.name, &overrideBits);
+    auto encoding = mapTileEncoding(gMapHeader.field_3C[43], overrideBits, gLoadedMapTileEncoding);
     for (int elevation = 0; elevation < ELEVATION_COUNT; elevation++) {
         int tile;
         for (tile = 0; tile < SQUARE_GRID_SIZE; tile++) {
@@ -1590,19 +1638,41 @@ static int _map_save_file(File* stream)
     gMapHeader.globalVariablesCount = gMapGlobalVarsLength;
     gMapHeader.darkness = 1;
 
-    mapHeaderWrite(&gMapHeader, stream);
-
-    if (gMapHeader.globalVariablesCount != 0) {
-        fileWriteInt32List(stream, gMapGlobalVars, gMapHeader.globalVariablesCount);
+    for (int elevation = 0; elevation < ELEVATION_COUNT && encoding == MapTileEncoding::Legacy12; elevation++) {
+        if ((gMapHeader.flags & _map_data_elev_flags[elevation]) == MAP_HEADER_NONE) {
+            for (int square : _square[elevation]->tileFid) {
+                if (mapTileSquareNeedsMoreTiles(square)) {
+                    encoding = MapTileEncoding::MoreTiles14;
+                    break;
+                }
+            }
+        }
     }
 
-    if (gMapHeader.localVariablesCount != 0) {
-        fileWriteInt32List(stream, gMapLocalVars, gMapHeader.localVariablesCount);
+    MapHeader header = gMapHeader;
+    if (encoding == MapTileEncoding::MoreTiles14) {
+        header.field_3C[43] = kMoreTilesMapSignature;
+    } else if ((header.flags & MAP_HEADER_SAVED) != MAP_HEADER_NONE
+        && (gUnmarkedSavedMapTileEncoding == MapTileEncoding::MoreTiles14 || overrideBits == 12)) {
+        // Keep newly written legacy maps readable in slots with imported maps.
+        header.field_3C[43] = kLegacyTilesMapSignature;
+    }
+    if (mapHeaderWrite(&header, stream) == -1) {
+        return -1;
+    }
+
+    if (fileWriteInt32List(stream, gMapGlobalVars, gMapHeader.globalVariablesCount) == -1
+        || fileWriteInt32List(stream, gMapLocalVars, gMapHeader.localVariablesCount) == -1) {
+        return -1;
     }
 
     for (int elevation = 0; elevation < ELEVATION_COUNT; elevation++) {
         if ((gMapHeader.flags & _map_data_elev_flags[elevation]) == MAP_HEADER_NONE) {
-            _db_fwriteLongCount(stream, _square[elevation]->tileFid, SQUARE_GRID_SIZE);
+            for (int square : _square[elevation]->tileFid) {
+                if (fileWriteInt32(stream, encodeMapTileSquare(square, encoding)) == -1) {
+                    return -1;
+                }
+            }
         }
     }
 
@@ -1611,21 +1681,25 @@ static int _map_save_file(File* stream)
     if (scriptSaveAll(stream) == -1) {
         snprintf(err, sizeof(err), "Error saving scripts in %s", gMapHeader.name);
         mapShowSaveError(err);
+        return -1;
     }
 
     if (objectSaveAll(stream) == -1) {
         snprintf(err, sizeof(err), "Error saving objects in %s", gMapHeader.name);
         mapShowSaveError(err);
+        return -1;
     }
 
-    scriptsEnable();
-
+    gMapHeader.field_3C[43] = header.field_3C[43];
     return 0;
 }
 
 // 0x483C98
 int _map_save_in_game(bool isLeavingMap)
 {
+    if (isLeavingMap) {
+        partyControlOnMapExit();
+    }
     if (gMapHeader.name[0] == '\0') {
         return 0;
     }
@@ -1638,6 +1712,7 @@ int _map_save_in_game(bool isLeavingMap)
         _partyMemberPrepLoad();
         _partyMemberPrepItemSaveAll();
         scriptsExecMapExitProc();
+        partyControlOnMapExit();
 
         if (gMapSid != -1) {
             Script* script;
@@ -1648,6 +1723,8 @@ int _map_save_in_game(bool isLeavingMap)
         _obj_reset_roof();
     }
 
+    auto previousFlags = gMapHeader.flags;
+    auto previousVisitTime = gMapHeader.lastVisitTime;
     gMapHeader.flags |= MAP_HEADER_SAVED;
     gMapHeader.lastVisitTime = gameTimeGetTime();
 
@@ -1665,11 +1742,13 @@ int _map_save_in_game(bool isLeavingMap)
 
         strcpy(name, gMapHeader.name);
         _strmfe(gMapHeader.name, name, "SAV");
-        if (_map_save(true) == -1) {
+        int rc = _map_save(true);
+        strcpy(gMapHeader.name, name);
+        if (rc == -1) {
+            gMapHeader.flags = previousFlags;
+            gMapHeader.lastVisitTime = previousVisitTime;
             return -1;
         }
-
-        strcpy(gMapHeader.name, name);
 
         automapSaveCurrent();
     }
@@ -1951,9 +2030,17 @@ static void _square_reset()
 }
 
 // 0x48431C
-static int _square_load(File* stream, MapHeaderFlags flags)
+static int _square_load(File* stream, MapHeaderFlags flags, const char* fileName)
 {
     _square_reset();
+
+    MapTileEncoding producer = (flags & MAP_HEADER_SAVED) != MAP_HEADER_NONE
+        ? gUnmarkedSavedMapTileEncoding
+        : mapDefaultTileEncoding();
+    int overrideBits = 0;
+    configGetInt(&gContentConfig, "map_tile_bits", fileName, &overrideBits);
+    const auto encoding = mapTileEncoding(gMapHeader.field_3C[43], overrideBits, producer);
+    gLoadedMapTileEncoding = encoding;
 
     for (int elevation = 0; elevation < ELEVATION_COUNT; elevation++) {
         if ((flags & _map_data_elev_flags[elevation]) == MAP_HEADER_NONE) {
@@ -1963,6 +2050,7 @@ static int _square_load(File* stream, MapHeaderFlags flags)
             }
 
             for (int tile = 0; tile < SQUARE_GRID_SIZE; tile++) {
+                tileFids[tile] = decodeMapTileSquare(tileFids[tile], encoding);
                 const RoofTileFrmId roofTileFrmId = RoofTileFrmId(tileFids[tile]);
 
                 TileFlags roofTileFlags = roofTileFrmId.flags() & ~TileFlags::TemporarilyHidden;

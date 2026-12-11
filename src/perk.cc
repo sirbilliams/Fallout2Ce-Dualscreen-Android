@@ -721,6 +721,29 @@ int perkGetAvailablePerks(Object* critter, int level, Perk* perks)
 }
 
 // has_perk
+// SFALL: Party control - the player's ranks (slot 0) swapped with a
+// controlled critter's.
+void perkGetDudeRanks(int* ranks)
+{
+    memcpy(ranks, gPartyMemberPerkRanks->ranks, sizeof(gPartyMemberPerkRanks->ranks));
+}
+
+void perkSetDudeRanks(const int* ranks)
+{
+    memcpy(gPartyMemberPerkRanks->ranks, ranks, sizeof(gPartyMemberPerkRanks->ranks));
+}
+
+// The ranks of party member [index] in party.txt (1 and up) into slot 0,
+// or none for a critter that isn't one.
+void perkLoadDudeRanksFromPartyMember(int index)
+{
+    if (index > 0 && index < gPartyMemberDescriptionsLength) {
+        memcpy(gPartyMemberPerkRanks->ranks, gPartyMemberPerkRanks[index].ranks, sizeof(gPartyMemberPerkRanks->ranks));
+    } else {
+        memset(gPartyMemberPerkRanks->ranks, 0, sizeof(gPartyMemberPerkRanks->ranks));
+    }
+}
+
 // 0x496B78 perk_level
 int perkGetRank(Object* critter, Perk perk)
 {

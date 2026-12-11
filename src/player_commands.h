@@ -38,7 +38,7 @@ bool playerCanMoveToExactTile(int tile);
 
 // Attacks [target] with the active weapon and attack mode (combat starts if
 // needed).
-void playerAttack(Object* target);
+bool playerAttack(Object* target, bool valid);
 
 // Uses the active item on [target] (throwing, explosives), in combat for its
 // action points.

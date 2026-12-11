@@ -1,11 +1,13 @@
 #include "interface.h"
 
+#include "party_control.h"
 #include "platform/ios/quick_toolbar.h"
 
 #include <algorithm>
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>
+#include <string>
 
 #include "animation.h"
 #include "art.h"
@@ -36,6 +38,7 @@
 #include "proto_instance.h"
 #include "proto_types.h"
 #include "settings.h"
+#include "sfall_config.h"
 #include "skill.h"
 #include "stat.h"
 #include "string_utils.h"
@@ -99,16 +102,6 @@ typedef struct IndicatorDescription {
     // denoted by [isBad] property.
     unsigned char* data;
 } IndicatorDescription;
-
-typedef struct InterfaceItemState {
-    Object* item;
-    unsigned char isDisabled;
-    unsigned char isWeapon;
-    HitMode primaryHitMode;
-    HitMode secondaryHitMode;
-    InterfaceItemAction action;
-    int itemFid;
-} InterfaceItemState;
 
 constexpr int kCustomIndicatorMinTag = DUDE_STATE_COUNT;
 constexpr int kCustomIndicatorMaxTag = 126;
@@ -1364,6 +1357,13 @@ int interfaceBarSwapHands(bool animated)
             }
         }
 
+        // SFALL: Not to a weapon the dude's look has no art for (0x45F47C).
+        if (!partyControlCanHold(FrmId(gDude).fid(), item)) {
+            gInterfaceCurrentHand = static_cast<Hand>(1 - gInterfaceCurrentHand);
+            partyControlShowCantDoThat();
+            return 0;
+        }
+
         interfaceBarSwapHandsAnimatePutAwayTakeOutSequence(FrmId(gDude).weaponAnimation(), animationCode);
     } else {
         interfaceBarRefreshMainAction();
@@ -1655,6 +1655,18 @@ void _intface_use_item()
 }
 
 // 0x45F7FC intface_is_item_right_hand
+// SFALL: Party control - the hand and item buttons are swapped with the
+// controlled critter's.
+void interfaceSetCurrentHand(Hand hand)
+{
+    gInterfaceCurrentHand = hand;
+}
+
+InterfaceItemState* interfaceItemStates()
+{
+    return gInterfaceItemStates;
+}
+
 Hand interfaceGetCurrentHand()
 {
     return gInterfaceCurrentHand;
@@ -2503,6 +2515,21 @@ static int _intface_item_reload()
         return -1;
     }
 
+    // sfall's PlayIdleAnimOnReload: the player plays the stand animation.
+    if (sfallConfigInt(SFALL_CONFIG_MISC_KEY, "PlayIdleAnimOnReload", 0) != 0) {
+        reg_anim_clear(gDude);
+        reg_anim_begin(ANIMATION_REQUEST_UNRESERVED);
+        animationRegisterAnimate(gDude, ANIM_STAND, 0);
+        // As sfall: in combat, starting it mustn't turn the target outlines
+        // off ("targeting only" highlight does that when the player acts).
+        int targetHighlight = combatGetTargetHighlight();
+        if (targetHighlight == 2) {
+            combatSetTargetHighlight(0);
+        }
+        reg_anim_end();
+        combatSetTargetHighlight(targetHighlight);
+    }
+
     const char* sfx = sfxBuildWeaponName(WEAPON_SOUND_EFFECT_READY, gInterfaceItemStates[gInterfaceCurrentHand].item, HIT_MODE_RIGHT_WEAPON_PRIMARY, nullptr);
     soundPlayFile(sfx);
 
@@ -2705,6 +2732,12 @@ static int indicatorBarInit()
     initialCustomIndicatorCount = kCustomIndicatorDefaultCount;
     availableCustomIndicatorCount = initialCustomIndicatorCount;
 
+    std::string boxBarColours;
+    char* boxBarColoursValue = nullptr;
+    if (gSfallConfigInitialized && configGetString(&gSfallConfig, SFALL_CONFIG_MISC_KEY, "BoxBarColours", &boxBarColoursValue) && boxBarColoursValue != nullptr) {
+        boxBarColours = boxBarColoursValue;
+    }
+
     for (int tag = kCustomIndicatorMinTag; tag <= indicatorBarMaxCustomTag(); tag++) {
         char defaultText[kCustomIndicatorTextBufferSize] = {};
         int messageId = 100 + tag;
@@ -2714,7 +2747,13 @@ static int indicatorBarInit()
             defaultText[kCustomIndicatorTextLength] = '\0';
         }
 
+        // SFALL: ddraw.ini [Misc] BoxBarColours - a digit per extra box
+        // (the first BoxBarCount), 1 for red text, else green.
         int configColor = 0;
+        int boxIndex = tag - kCustomIndicatorMinTag;
+        if (boxIndex < initialCustomIndicatorCount && boxIndex < static_cast<int>(boxBarColours.size()) && boxBarColours[boxIndex] == '1') {
+            configColor = 1;
+        }
 
         if (!indicatorBarInitCustomTag(tag, defaultText, configColor)) {
             debugPrint("\nINTRFACE: Error initializing custom indicator box graphics! **");
@@ -3137,6 +3176,12 @@ bool interfaceTagHide(int tag)
     indicator->isActive = false;
     indicatorBarRefresh();
     return true;
+}
+
+int interfaceTagGetColor(int tag)
+{
+    CustomIndicatorDescription* indicator = indicatorBarGetCustomTag(tag);
+    return indicator != nullptr ? indicator->textColor : -1;
 }
 
 bool interfaceTagIsActive(int tag)

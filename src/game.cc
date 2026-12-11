@@ -3,6 +3,7 @@
 #ifdef FALLOUT_HD
 #include "hd/hd.h"
 #endif
+#include "party_control.h"
 #include "platform/git_version.h"
 
 #include <math.h>
@@ -28,6 +29,7 @@
 #include "display_monitor.h"
 #include "draw.h"
 #include "endgame.h"
+#include "file_find.h"
 #include "font_manager.h"
 #include "game.h"
 #include "game_charset.h"
@@ -37,6 +39,7 @@
 #include "game_mouse.h"
 #include "game_movie.h"
 #include "game_sound.h"
+#include "hero_appearance.h"
 #include "input.h"
 #include "interface.h"
 #include "inventory.h"
@@ -54,6 +57,7 @@
 #include "options.h"
 #include "palette.h"
 #include "party_member.h"
+#include "party_order_attack.h"
 #include "perk.h"
 #include "pipboy.h"
 #include "platform_compat.h"
@@ -445,6 +449,10 @@ int gameInitWithOptions(const char* windowTitle, bool isMapper, int font, int fl
 // 0x442B84
 void gameReset()
 {
+    // SFALL: Party control - the player is the dude again.
+    partyControlReset();
+    partyOrderAttackReset();
+    heroAppearanceClear();
     tileDisable();
     paletteReset();
     randomReset();
@@ -523,6 +531,7 @@ void gameExit()
     sfall_gl_vars_exit();
     premadeCharactersExit();
     sfallOnGameExit();
+    partyControlReset();
 
     tileDisable();
     messageListRepositorySetStandardMessageList(STANDARD_MESSAGE_LIST_MISC, nullptr);
@@ -1410,6 +1419,28 @@ static bool tryLoadBaseCEModAtPath(const char* path, bool* found, bool* openFail
     return true;
 }
 
+// sfall.dat, or the first sfall_??.dat (sfall's LoadOrder.cpp).
+static void gameDbOpenSfallResources()
+{
+    std::string path = "sfall.dat";
+    DirectoryFileFindData findData;
+    if (fileFindFirst("sfall_??.dat", &findData)) {
+        do {
+            const char* name = fileFindGetName(&findData);
+            if (strlen(name) == strlen("sfall_??.dat") && !fileFindIsDirectory(&findData)) {
+                path = name;
+                break;
+            }
+        } while (fileFindNext(&findData));
+        findFindClose(&findData);
+    }
+
+    if (compat_access(path.c_str(), 0) == 0) {
+        debugPrint("Loading sfall resources: %s\n", path.c_str());
+        dbOpen(path.c_str());
+    }
+}
+
 // 0x44418C
 static int gameDbInit()
 {
@@ -1457,6 +1488,12 @@ static int gameDbInit()
         debugPrint("Loading HRP data mod: %s\n", highResPatchDatPath);
         dbOpen(highResPatchDatPath);
     }
+
+    // SFALL: sfall's own data (its interface art, its global scripts such as
+    // gl_highlighting): above critter.dat and the HRP's, below the patches,
+    // as sfall loads it. A localized one (sfall_ru.dat) instead when there is
+    // one.
+    gameDbOpenSfallResources();
 
     TryLoadBaseCEMod();
 

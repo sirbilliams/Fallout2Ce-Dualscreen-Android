@@ -18,6 +18,24 @@ typedef struct ObjectWithFlags {
     Object* object;
 } ObjectWithFlags;
 
+// Clears when the engine frees the object, even if its address is reused.
+class ObjectRef {
+public:
+    explicit ObjectRef(Object* object = nullptr);
+    ~ObjectRef();
+    ObjectRef(const ObjectRef&) = delete;
+    ObjectRef& operator=(const ObjectRef&) = delete;
+
+    Object* get() const { return _object; }
+    void reset(Object* object = nullptr) { _object = object; }
+    static void onFree(Object* object);
+
+private:
+    static ObjectRef* _head;
+    Object* _object;
+    ObjectRef* _next;
+};
+
 extern Color* _wallBlendTable;
 extern Object* _moveBlockObj;
 
@@ -66,6 +84,7 @@ bool _obj_action_can_use(Object* obj);
 bool _obj_action_can_talk_to(Object* obj);
 bool _obj_portal_is_walk_thru(Object* obj);
 Object* objectFindById(int a1);
+bool objectIsOnMap(const Object* object, bool includeUnplaced = false);
 Object* objectGetOwner(Object* obj);
 void _obj_remove_all();
 Object* objectFindFirst();
@@ -78,6 +97,7 @@ void objectGetRect(Object* obj, Rect* rect);
 bool _obj_occupied(int tile_num, int elev);
 Object* _obj_blocking_at(Object* excludeObj, int tile_num, int elev);
 Object* _obj_shoot_blocking_at(Object* excludeObj, int tile, int elev);
+Object* objectPathBlockingAt(Object* excludeObj, int tile, int elev);
 Object* _obj_ai_blocking_at(Object* excludeObj, int tile, int elevation);
 int _obj_scroll_blocking_at(int tile_num, int elev);
 Object* _obj_sight_blocking_at(Object* excludeObj, int tile_num, int elev);

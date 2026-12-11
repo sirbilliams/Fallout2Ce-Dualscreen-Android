@@ -49,6 +49,11 @@ bool partyMemberSupportsDistance(Object* object, DistanceMode distanceMode);
 bool partyMemberSupportsAttackWho(Object* object, AttackWho attackWho);
 bool partyMemberSupportsChemUse(Object* object, ChemUse chemUse);
 int _partyMemberIncLevels();
+// SFALL: inc_npc_level - the party member of [pid] (or named [name] when
+// [pid] is 0) levels up now, whatever the player's level and the chance.
+void partyMemberIncLevel(int pid, const char* name);
+// SFALL: get_npc_level - the member's level (stage), -1 when not in the party.
+int partyMemberGetLevel(int pid, const char* name);
 bool partyMemberEngineLevelUpEnabled();
 void partyMemberSetEngineLevelUpEnabled(bool enabled);
 bool partyIsAnyoneCanBeHealedByRest();

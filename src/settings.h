@@ -273,6 +273,10 @@ struct DebugSettings {
     // actions.log (see `action_log.h`). Always on in the touch-only build
     // (settings.cc).
     bool action_log = false;
+    // CE: Scans the loaded scripts and settings for sfall features the game
+    // doesn't have and writes scan_unimplemented.txt next to the game files
+    // (the --scan-unimplemented flag where there is no command line).
+    bool scan_unimplemented = false;
     bool show_tile_num = false;
     bool show_script_messages = false;
     bool show_load_info = false;

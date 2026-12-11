@@ -39,6 +39,17 @@ inline InterfaceItemAction operator++(InterfaceItemAction& e, int)
     return result;
 }
 
+// 0x5970F8 itemButtonItems - one per hand.
+typedef struct InterfaceItemState {
+    Object* item;
+    unsigned char isDisabled;
+    unsigned char isWeapon;
+    HitMode primaryHitMode;
+    HitMode secondaryHitMode;
+    InterfaceItemAction action;
+    int itemFid;
+} InterfaceItemState;
+
 extern int gInterfaceBarWindow;
 extern bool gInterfaceBarMode;
 extern int gInterfaceBarWidth;
@@ -102,6 +113,8 @@ struct InterfaceIndicator {
 };
 void _intface_use_item();
 Hand interfaceGetCurrentHand();
+void interfaceSetCurrentHand(Hand hand);
+InterfaceItemState* interfaceItemStates();
 int interfaceGetActiveItem(Object** itemPtr);
 int _intface_update_ammo_lights();
 void interfaceBarEndButtonsShow(bool animated);
@@ -118,6 +131,9 @@ bool interfaceTagShow(int tag);
 bool interfaceTagHide(int tag);
 bool interfaceTagIsActive(int tag);
 void interfaceTagSetText(int tag, const char* text, int color);
+// The text color of extra box [tag] (0 - green, 1 - red, 2 - white), -1 when
+// there is no such box.
+int interfaceTagGetColor(int tag);
 
 unsigned char* customInterfaceBarGetBackgroundImageData();
 

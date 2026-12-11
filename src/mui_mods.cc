@@ -19,8 +19,10 @@
 #include "game.h"
 #include "input.h"
 #include "kb.h"
+#include "mod_compat.h"
 #include "mod_list.h"
 #include "mod_profiles.h"
+#include "scan_unimplemented.h"
 #include "svga.h"
 
 namespace fallout {
@@ -46,6 +48,15 @@ namespace {
     constexpr int kTextBrowseNexus = 395;
     constexpr int kTextDownloads = 396;
     constexpr int kTextDownloadsReady = 397;
+    // The compatibility report (ce.msg 1300-1307).
+    constexpr int kTextCheck = 1300;
+    constexpr int kTextReportTitle = 1301;
+    constexpr int kTextReportClean = 1302;
+    constexpr int kTextReportIssues = 1303;
+    constexpr int kTextReportOk = 1304;
+    constexpr int kTextReportMissing = 1305;
+    constexpr int kTextReportGeneral = 1306;
+    constexpr int kTextCheckAgain = 1307;
 
     constexpr size_t kNameLength = 24;
 
@@ -137,6 +148,8 @@ namespace {
         {
             if (editing) {
                 closeEditor(false);
+            } else if (reporting) {
+                reporting = false;
             } else if (picking) {
                 picking = false;
             } else {
@@ -171,6 +184,7 @@ namespace {
         void buildRows(MuiContext& ui, const MuiRect& rect);
         void buildPicker(MuiContext& ui);
         void buildEditor(MuiContext& ui);
+        void buildReport(MuiContext& ui);
         void closeEditor(bool accept);
         void save()
         {
@@ -199,6 +213,10 @@ namespace {
         bool pendingRpu = false;
         bool pendingNexus = false;
         bool pendingDownloads = false;
+        // The compatibility report: shown in place of the list.
+        bool pendingCheck = false;
+        bool reporting = false;
+        ModCompatReport report;
         bool promptChecked = false;
         bool pendingSwitch = false;
         bool pendingDelete = false;
@@ -231,6 +249,10 @@ namespace {
             buildEditor(ui);
             return;
         }
+        if (reporting) {
+            buildReport(ui);
+            return;
+        }
 
         MuiRect safe = ui.safeRect().inset(ui.dp(10.0f));
         float gap = ui.dp(8.0f);
@@ -240,8 +262,13 @@ namespace {
         // Header: the title and the profile picker.
         MuiRect header = { safe.x, safe.y, safe.w, headerHeight };
         float pickerWidth = std::min(header.w * 0.6f, ui.dp(260.0f));
-        MuiRect title = { header.x, header.y, header.w - pickerWidth - gap, header.h };
+        // Check: what of the mods' scripts and settings this engine lacks.
+        float checkWidth = std::min(header.w * 0.22f, ui.dp(120.0f));
+        MuiRect title = { header.x, header.y, header.w - pickerWidth - checkWidth - gap * 2.0f, header.h };
         muiDrawTextAligned(text(kTextMods, "Mods"), title, ui.dp(20.0f), theme.accent, MuiAlign::Start, MuiAlign::Center);
+        if (ui.button("mods.check", { title.right() + gap, header.y, checkWidth, header.h }, text(kTextCheck, "Check")) && !picking) {
+            pendingCheck = true;
+        }
 
         std::u32string profileLabel = text(kTextProfile, "Profile") + U": " + muiDecodeGameText(modProfileActive().c_str());
         MuiRect picker = { header.right() - pickerWidth, header.y, pickerWidth, header.h };
@@ -303,6 +330,120 @@ namespace {
         if (picking) {
             buildPicker(ui);
         }
+    }
+
+    // The compatibility report: a line of what the scan found, then every
+    // archive and folder the game reads, the ones with something missing
+    // first with what it is.
+    void ModsScreen::buildReport(MuiContext& ui)
+    {
+        const MuiTheme& theme = muiTheme();
+        MuiRect safe = ui.safeRect().inset(ui.dp(10.0f));
+        float gap = ui.dp(8.0f);
+        float headerHeight = ui.dp(44.0f);
+        float footerHeight = ui.dp(46.0f);
+
+        MuiRect header = { safe.x, safe.y, safe.w, headerHeight };
+        std::u32string title = text(kTextReportTitle, "Mod compatibility");
+        muiDrawTextAligned(title, header, muiFitTextSize(title, header.w, ui.dp(20.0f), ui.dp(12.0f)), theme.accent, MuiAlign::Start, MuiAlign::Center);
+
+        char line[160];
+        if (report.issues == 0) {
+            snprintf(line, sizeof(line), muiText(kTextReportClean, "%d scripts checked. Everything they use is supported."), report.checkedFiles);
+        } else {
+            snprintf(line, sizeof(line), muiText(kTextReportIssues, "%d scripts checked. %d things they use are missing."), report.checkedFiles, report.issues);
+        }
+        std::u32string summary = muiDecodeGameText(line);
+        float summarySize = ui.dp(14.0f);
+        std::vector<std::u32string> summaryLines = muiWrapText(summary, safe.w, summarySize);
+        float y = header.bottom() + gap;
+        for (const std::u32string& part : summaryLines) {
+            muiDrawText(part, safe.x, y, summarySize, report.issues == 0 ? theme.text : theme.warning);
+            y += muiLineHeight(summarySize);
+        }
+
+        MuiRect footer = { safe.x, safe.bottom() - footerHeight, safe.w, footerHeight };
+        float half = (footer.w - gap) / 2.0f;
+        if (ui.button("mods.report.again", { footer.x, footer.y, half, footer.h }, text(kTextCheckAgain, "Check again"))) {
+            pendingCheck = true;
+        }
+        if (ui.button("mods.report.back", { footer.x + half + gap, footer.y, half, footer.h }, text(kTextBack, "Back"), MuiButtonStyle::Primary)) {
+            reporting = false;
+        }
+
+        // Rows: a name and its verdict, the missing things under it.
+        MuiRect rows = { safe.x, y + gap, safe.w, footer.y - gap - (y + gap) };
+        float rowHeight = ui.dp(40.0f);
+        float detailSize = ui.dp(12.0f);
+        float detailHeight = muiLineHeight(detailSize) + ui.dp(2.0f);
+        float rowGap = ui.dp(4.0f);
+        float pad = ui.dp(10.0f);
+
+        struct Row {
+            std::u32string name;
+            std::u32string verdict;
+            bool ok;
+            std::vector<std::u32string> details;
+        };
+        std::vector<Row> list;
+        auto details = [&](const std::vector<std::string>& lines) {
+            std::vector<std::u32string> result;
+            for (const std::string& detail : lines) {
+                for (const std::u32string& part : muiWrapText(muiDecodeGameText(detail.c_str()), rows.w - pad * 2.0f, detailSize)) {
+                    result.push_back(part);
+                }
+            }
+            return result;
+        };
+        if (!report.general.empty()) {
+            snprintf(line, sizeof(line), muiText(kTextReportMissing, "%d missing"), static_cast<int>(report.general.size()));
+            list.push_back({ text(kTextReportGeneral, "Settings and scan"), muiDecodeGameText(line), false, details(report.general) });
+        }
+        for (const ModCompatSource& source : report.sources) {
+            Row row = { muiDecodeGameText(source.name.c_str()), text(kTextReportOk, "OK"), source.issues == 0, details(source.lines) };
+            if (source.issues != 0) {
+                snprintf(line, sizeof(line), muiText(kTextReportMissing, "%d missing"), source.issues);
+                row.verdict = muiDecodeGameText(line);
+            }
+            list.push_back(std::move(row));
+        }
+
+        float contentHeight = 0.0f;
+        for (const Row& row : list) {
+            contentHeight += rowHeight + row.details.size() * detailHeight + (row.details.empty() ? 0.0f : pad * 0.5f) + rowGap;
+        }
+        float offset = ui.scroll("mods.report", rows, contentHeight);
+        muiPushClip(rows);
+        float rowY = rows.y - offset;
+        for (size_t index = 0; index < list.size(); index++) {
+            const Row& row = list[index];
+            float height = rowHeight + row.details.size() * detailHeight + (row.details.empty() ? 0.0f : pad * 0.5f);
+            MuiRect rect = { rows.x, rowY, rows.w, height };
+            rowY += height + rowGap;
+            if (rect.bottom() < rows.y || rect.y > rows.bottom()) {
+                continue;
+            }
+            ui.mark("mods.report.row." + std::to_string(index), rect);
+            muiFillRoundRect(rect, ui.dp(theme.radius), theme.button);
+            muiStrokeRoundRect(rect, ui.dp(theme.radius), ui.dp(1.0f), row.ok ? theme.buttonBorder : theme.warning);
+
+            float verdictSize = ui.dp(14.0f);
+            float verdictWidth = muiTextWidth(row.verdict, verdictSize);
+            MuiRect verdictRect = { rect.right() - pad - verdictWidth, rect.y, verdictWidth, rowHeight };
+            muiDrawTextAligned(row.verdict, verdictRect, verdictSize, row.ok ? theme.text : theme.warning, MuiAlign::End, MuiAlign::Center);
+            MuiRect nameRect = { rect.x + pad, rect.y, verdictRect.x - pad - (rect.x + pad), rowHeight };
+            float nameSize = muiFitTextSize(row.name, nameRect.w, ui.dp(16.0f), ui.dp(11.0f));
+            muiPushClip(nameRect);
+            muiDrawTextAligned(row.name, nameRect, nameSize, theme.buttonText, MuiAlign::Start, MuiAlign::Center);
+            muiPopClip();
+
+            float detailY = rect.y + rowHeight;
+            for (const std::u32string& detail : row.details) {
+                muiDrawText(detail, rect.x + pad, detailY, detailSize, theme.buttonText);
+                detailY += detailHeight;
+            }
+        }
+        muiPopClip();
     }
 
     void ModsScreen::buildRows(MuiContext& ui, const MuiRect& rect)
@@ -498,6 +639,12 @@ namespace {
     // Game-thread actions, run outside the build.
     void ModsScreen::runPending()
     {
+        if (pendingCheck) {
+            pendingCheck = false;
+            report = scanCompatReportRun();
+            reporting = true;
+        }
+
         if (pendingSwitch) {
             pendingSwitch = false;
             if (pickSelected >= 0 && pickSelected < static_cast<int>(names.size())) {

@@ -36,6 +36,7 @@
 #include "platform_compat.h"
 #include "random.h"
 #include "settings.h"
+#include "sfall_config.h"
 #include "stat.h"
 #include "svga.h"
 #include "text_font.h"
@@ -692,7 +693,8 @@ static int endgameEndingSlideshowWindowInit()
         return 0;
     }
 
-    snprintf(gEndgameEndingSubtitlesLocalizedPath, sizeof(gEndgameEndingSubtitlesLocalizedPath), "text\\%s\\cuts\\", settings.system.language.c_str());
+    // SFALL: FemaleDialogMsgs=2 - a female player's subtitles.
+    snprintf(gEndgameEndingSubtitlesLocalizedPath, sizeof(gEndgameEndingSubtitlesLocalizedPath), "text\\%s\\%s\\", settings.system.language.c_str(), sfallFemaleTexts(2) ? "cuts_female" : "cuts");
 
     gEndgameEndingSubtitles = (char**)internal_malloc(sizeof(*gEndgameEndingSubtitles) * ENDGAME_ENDING_MAX_SUBTITLES);
     if (gEndgameEndingSubtitles == nullptr) {

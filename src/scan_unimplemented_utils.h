@@ -10,6 +10,7 @@
 #include "scan_unimplemented_sfall.h"
 #include "sfall_metarules.h"
 #include <algorithm>
+#include <cctype>
 #include <iomanip>
 #include <iostream>
 #include <map>
@@ -34,7 +35,9 @@
 std::string to_lower(const std::string& str)
 {
     std::string lowerStr = str;
-    std::transform(lowerStr.begin(), lowerStr.end(), lowerStr.begin(), ::tolower);
+    std::transform(lowerStr.begin(), lowerStr.end(), lowerStr.begin(), [](unsigned char ch) {
+        return static_cast<char>(std::tolower(ch));
+    });
     return lowerStr;
 };
 

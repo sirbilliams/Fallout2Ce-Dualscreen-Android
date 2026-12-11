@@ -81,6 +81,7 @@ unsigned int queueGetNextEventTime();
 void _queue_leaving_map();
 bool queueIsEmpty();
 void* queueFindFirstEvent(Object* owner, EventType eventType);
+bool queueFindEventTime(Object* owner, EventType eventType, unsigned int* time);
 void* queueFindNextEvent(Object* owner, EventType eventType);
 
 } // namespace fallout

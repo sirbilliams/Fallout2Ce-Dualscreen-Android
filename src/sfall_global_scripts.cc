@@ -8,10 +8,12 @@
 
 #include "animation.h"
 #include "db.h"
+#include "debug.h"
 #include "input.h"
 #include "platform_compat.h"
 #include "scripts.h"
 #include "sfall_config.h"
+#include "sfall_global_script_list.h"
 
 namespace fallout {
 
@@ -50,7 +52,7 @@ struct GlobalScriptsState {
 
 static GlobalScriptsState* state = nullptr;
 
-static bool sfall_gl_scr_is_game_script(const char* fileName)
+bool sfall_gl_scr_is_game_script(const char* fileName)
 {
     for (int index = 0; index < scriptsGetListLength(); index++) {
         char gameScriptFileName[100];
@@ -73,26 +75,30 @@ bool sfall_gl_scr_init()
         return false;
     }
 
-    // CE: always use "scripts\gl*.int" as global script path
-    const char* scriptPath = "scripts\\gl*.int";
-    const char* dir = "scripts";
-    char** files;
-    int filesLength = fileNameListInit(scriptPath, &files);
-    if (filesLength != 0) {
+    // SFALL: ddraw.ini [Scripts] GlobalScriptPaths, as sfall 4.4.8 (the
+    // one RPU ships) reads it; "scripts\gl*.int" when not set.
+    char* masks = nullptr;
+    configGetString(&gSfallConfig, "Scripts", "GlobalScriptPaths", &masks);
+    auto list = [](const std::string& mask) {
+        std::vector<std::string> names;
+        char** files;
+        int filesLength = fileNameListInit(mask.c_str(), &files);
         for (int index = 0; index < filesLength; index++) {
-            if (sfall_gl_scr_is_game_script(files[index])) {
-                continue;
-            }
-
-            char path[COMPAT_MAX_PATH];
-            snprintf(path, sizeof(path), "%s\\%s", dir, files[index]);
-            state->paths.push_back(std::string { path });
+            names.push_back(files[index]);
         }
-
-        fileNameListFree(&files, 0);
+        if (filesLength != 0) {
+            fileNameListFree(&files, 0);
+        }
+        return names;
+    };
+    auto isGameScript = [](const std::string& name) {
+        std::string fileName = name + ".int";
+        return sfall_gl_scr_is_game_script(fileName.c_str());
+    };
+    for (const std::string& path : sfallGlobalScriptList(masks != nullptr ? masks : "", list, isGameScript)) {
+        debugPrint("sfall: global script %s\n", path.c_str());
+        state->paths.push_back(path);
     }
-
-    std::sort(state->paths.begin(), state->paths.end());
 
     return true;
 }

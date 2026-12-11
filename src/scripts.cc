@@ -40,6 +40,7 @@
 #include "queue.h"
 #include "scan_unimplemented.h"
 #include "sfall_arrays.h"
+#include "sfall_config.h"
 #include "sfall_global_scripts.h"
 #include "sfall_script_hooks.h"
 #include "stat.h"
@@ -91,8 +92,8 @@ int scriptsGetFileName(int scriptIndex, char* name, size_t size);
 static int _scr_header_load();
 static void scriptsCloseNearbyElevatorDoors();
 static int scriptsHandleElevatorRequest(bool closeDoorsBeforeMapTransition);
-static int scriptWrite(Script* scr, File* stream);
-static int scriptListExtentWrite(ScriptListExtent* scriptExtent, File* stream);
+static int scriptWrite(const Script* scr, File* stream);
+static int scriptListExtentWrite(const ScriptListExtent* scriptExtent, File* stream);
 static int scriptRead(Script* scr, File* stream);
 static int scriptListExtentRead(ScriptListExtent* scriptExtent, int expectedLength, File* stream);
 static void scriptListExtentClearRuntimeState(ScriptListExtent* scriptExtent);
@@ -750,6 +751,15 @@ bool scriptDetachedContextSetFixedParam(Program* program, int fixedParam)
 
     it->second.fixedParam = fixedParam;
     return true;
+}
+
+int* scriptContextHowMuch(Program* program)
+{
+    ScriptContextRef context;
+    if (!scriptContextResolve(program, &context)) {
+        return nullptr;
+    }
+    return context.kind == ScriptContextKind::NormalScript ? &(context.script->howMuch) : &(context.detached->howMuch);
 }
 
 bool scriptContextResolve(Program* program, ScriptContextRef* out)
@@ -2109,8 +2119,15 @@ int scriptsEnable()
 // 0x4A53D0
 int scriptsDisable()
 {
-    gScriptsEnabled = false;
+    scriptsSetEnabled(false);
     return 0;
+}
+
+bool scriptsSetEnabled(bool enabled)
+{
+    bool previous = gScriptsEnabled;
+    gScriptsEnabled = enabled;
+    return previous;
 }
 
 // 0x4A53E0
@@ -2201,7 +2218,7 @@ static int _scr_header_load()
 }
 
 // 0x4A5590
-static int scriptWrite(Script* scr, File* stream)
+static int scriptWrite(const Script* scr, File* stream)
 {
     if (fileWriteInt32(stream, scr->sid) == -1) return -1;
     if (fileWriteInt32(stream, scr->field_4) == -1) return -1;
@@ -2236,10 +2253,10 @@ static int scriptWrite(Script* scr, File* stream)
 }
 
 // 0x4A5704
-static int scriptListExtentWrite(ScriptListExtent* scriptExtent, File* stream)
+static int scriptListExtentWrite(const ScriptListExtent* scriptExtent, File* stream)
 {
     for (int index = 0; index < SCRIPT_LIST_EXTENT_SIZE; index++) {
-        Script* script = &(scriptExtent->scripts[index]);
+        const Script* script = &(scriptExtent->scripts[index]);
         if (scriptWrite(script, stream) != 0) {
             return -1;
         }
@@ -2260,92 +2277,39 @@ static int scriptListExtentWrite(ScriptListExtent* scriptExtent, File* stream)
 // 0x4A5768
 int scriptSaveAll(File* stream)
 {
-    for (int scriptType = 0; scriptType < SCRIPT_TYPE_COUNT; scriptType++) {
-        ScriptList* scriptList = &(gScriptLists[scriptType]);
-
-        int scriptCount = scriptList->length * SCRIPT_LIST_EXTENT_SIZE;
-        if (scriptList->tail != nullptr) {
-            scriptCount += scriptList->tail->length - SCRIPT_LIST_EXTENT_SIZE;
-        }
-
-        ScriptListExtent* scriptExtent = scriptList->head;
-        ScriptListExtent* lastScriptExtent = nullptr;
-        while (scriptExtent != nullptr) {
-            for (int index = 0; index < scriptExtent->length; index++) {
-                Script* script = &(scriptExtent->scripts[index]);
-
-                lastScriptExtent = scriptList->tail;
-                if ((script->flags & SCRIPT_FLAG_NO_SAVE) != 0) {
-                    scriptCount--;
-
-                    int backwardsIndex = lastScriptExtent->length - 1;
-                    if (lastScriptExtent == scriptExtent && backwardsIndex <= index) {
-                        break;
-                    }
-
-                    while (lastScriptExtent != scriptExtent || backwardsIndex > index) {
-                        Script* backwardsScript = &(lastScriptExtent->scripts[backwardsIndex]);
-                        if ((backwardsScript->flags & SCRIPT_FLAG_NO_SAVE) == 0) {
-                            break;
-                        }
-
-                        backwardsIndex--;
-
-                        if (backwardsIndex < 0) {
-                            ScriptListExtent* previousScriptExtent = scriptList->head;
-                            while (previousScriptExtent->next != lastScriptExtent) {
-                                previousScriptExtent = previousScriptExtent->next;
-                            }
-
-                            lastScriptExtent = previousScriptExtent;
-                            backwardsIndex = lastScriptExtent->length - 1;
-                        }
-                    }
-
-                    if (lastScriptExtent != scriptExtent || backwardsIndex > index) {
-                        Script temp;
-                        memcpy(&temp, script, sizeof(Script));
-                        memcpy(script, &(lastScriptExtent->scripts[backwardsIndex]), sizeof(Script));
-                        memcpy(&(lastScriptExtent->scripts[backwardsIndex]), &temp, sizeof(Script));
-
-                        scriptCount++;
-                    }
+    for (const ScriptList& list : gScriptLists) {
+        int count = 0;
+        for (const ScriptListExtent* extent = list.head; extent != nullptr; extent = extent->next) {
+            for (int index = 0; index < extent->length; index++) {
+                if ((extent->scripts[index].flags & SCRIPT_FLAG_NO_SAVE) == 0) {
+                    count++;
                 }
             }
-            scriptExtent = scriptExtent->next;
         }
-
-        if (fileWriteInt32(stream, scriptCount) == -1) {
+        if (fileWriteInt32(stream, count) == -1) {
             return -1;
         }
 
-        if (scriptCount > 0) {
-            ScriptListExtent* scriptExtent = scriptList->head;
-            while (scriptExtent != lastScriptExtent) {
-                if (scriptListExtentWrite(scriptExtent, stream) == -1) {
-                    return -1;
-                }
-                scriptExtent = scriptExtent->next;
-            }
-
-            if (lastScriptExtent != nullptr) {
-                int index;
-                for (index = 0; index < lastScriptExtent->length; index++) {
-                    Script* script = &(lastScriptExtent->scripts[index]);
-                    if ((script->flags & SCRIPT_FLAG_NO_SAVE) != 0) {
-                        break;
-                    }
+        // Keep the extent layout without moving the engine's live scripts.
+        ScriptListExtent saved {};
+        for (const ScriptListExtent* extent = list.head; extent != nullptr; extent = extent->next) {
+            for (int index = 0; index < extent->length; index++) {
+                const Script& script = extent->scripts[index];
+                if ((script.flags & SCRIPT_FLAG_NO_SAVE) != 0) {
+                    continue;
                 }
 
-                if (index > 0) {
-                    int length = lastScriptExtent->length;
-                    lastScriptExtent->length = index;
-                    if (scriptListExtentWrite(lastScriptExtent, stream) == -1) {
+                saved.scripts[saved.length++] = script;
+                if (saved.length == SCRIPT_LIST_EXTENT_SIZE) {
+                    if (scriptListExtentWrite(&saved, stream) == -1) {
                         return -1;
                     }
-                    lastScriptExtent->length = length;
+                    saved = {};
                 }
             }
+        }
+        if (saved.length != 0 && scriptListExtentWrite(&saved, stream) == -1) {
+            return -1;
         }
     }
 
@@ -3104,10 +3068,24 @@ void scriptsExecMapUpdateProc()
 // 0x4A67EC
 void scriptsExecMapUpdateScripts(int proc)
 {
+    static bool running = false;
+    if (running) {
+        return;
+    }
+    struct RestoreUpdateState {
+        bool& running;
+        bool spatials = gSpatialsEnabled;
+        ~RestoreUpdateState()
+        {
+            gSpatialsEnabled = spatials;
+            running = false;
+        }
+    } restore { running };
+    running = true;
+    gSpatialsEnabled = false;
+
     // SFALL: Run global scripts.
     sfall_gl_scr_exec_map_update_scripts(proc);
-
-    gSpatialsEnabled = false;
 
     int fixedParam = 0;
     if (proc == SCRIPT_PROC_MAP_ENTER) {
@@ -3163,8 +3141,6 @@ void scriptsExecMapUpdateScripts(int proc)
     }
 
     internal_free(sidList);
-
-    gSpatialsEnabled = true;
 }
 
 // 0x4A69A0
@@ -3195,7 +3171,12 @@ static int scriptsGetMessageList(int messageListId, MessageList** messageListPtr
         char path[COMPAT_MAX_PATH];
         snprintf(path, sizeof(path), "dialog\\%s.msg", scriptName);
 
-        if (!messageListLoad(messageList, path)) {
+        // SFALL: FemaleDialogMsgs - a female player's own texts first.
+        char femalePath[COMPAT_MAX_PATH];
+        snprintf(femalePath, sizeof(femalePath), "dialog_female\\%s.msg", scriptName);
+        if (sfallFemaleTexts(1) && messageListLoad(messageList, femalePath)) {
+            // Loaded.
+        } else if (!messageListLoad(messageList, path)) {
             debugPrint("\nError loading script dialog message file!");
             return -1;
         }

@@ -1,8 +1,12 @@
 #include "sfall_ext.h"
 
+#include <SDL_endian.h>
+#include <string.h>
+
 #include <algorithm>
 #include <cstdint>
 #include <string>
+#include <vector>
 
 #include "db.h"
 #include "debug.h"
@@ -10,6 +14,7 @@
 #include "scripts.h"
 #include "sfall_arrays.h"
 #include "sfall_global_vars.h"
+#include "sfall_perks.h"
 
 namespace fallout {
 
@@ -97,7 +102,8 @@ void sfallLoadMods()
 //   fakePerksCount(4) | fakeSelectablePerksCount(4) | arrays | drugPidsCount(4)
 // Each fake* count is followed by that many packed 1096-byte records.
 //
-// Sections that CE doesn't implement are written/read as zero.
+// Native sfall uses little-endian words. Earlier CE saves used big-endian
+// only for nextObjectId. CE writes zeros for addedYears and drugPidsCount.
 
 bool sfallSaveGameData(File* stream)
 {
@@ -106,19 +112,22 @@ bool sfallSaveGameData(File* stream)
         return false;
     }
 
-    if (fileWriteInt32(stream, scriptsGetUniqueObjectIdCounter()) == -1) {
+    uint32_t nextObjectId = SDL_SwapLE32(static_cast<uint32_t>(scriptsGetUniqueObjectIdCounter()));
+    if (fileWrite(&nextObjectId, sizeof(nextObjectId), 1, stream) != 1) {
         debugPrint("LOADSAVE (SFALL): ** Error saving next object id **\n");
         return false;
     }
 
-    // Write zeros for CE-unimplemented fields: addedYears, fakeTraitsCount,
-    // fakePerksCount, fakeSelectablePerksCount
+    // addedYears (not in CE: zero), then the fake perks and traits.
     int32_t zero = 0;
-    for (int32_t i = 0; i < 4; i++) {
-        if (fileWrite(&zero, sizeof(zero), 1, stream) != 1) {
-            debugPrint("LOADSAVE (SFALL): ** Error saving stub fields **\n");
-            return false;
-        }
+    if (fileWrite(&zero, sizeof(zero), 1, stream) != 1) {
+        debugPrint("LOADSAVE (SFALL): ** Error saving added years **\n");
+        return false;
+    }
+    std::vector<unsigned char> perks = sfallPerksSerialize();
+    if (fileWrite(perks.data(), 1, perks.size(), stream) != perks.size()) {
+        debugPrint("LOADSAVE (SFALL): ** Error saving fake perks **\n");
+        return false;
     }
 
     if (!sfallArraysSave(stream)) {
@@ -134,37 +143,66 @@ bool sfallSaveGameData(File* stream)
     return true;
 }
 
-bool sfallLoadGameData(File* stream)
+bool sfallLoadGameData(File* stream, bool legacyCeObjectId)
 {
-    if (!sfall_gl_vars_load(stream)) {
+    constexpr int kMaxSidecarSize = 64 * 1024 * 1024;
+    const long size = xfileGetSize(stream);
+    if (size < 0 || size > kMaxSidecarSize || !sfall_gl_vars_load(stream)) {
         debugPrint("LOADSAVE (SFALL): ** Error loading global vars **\n");
         return false;
     }
 
-    int32_t nextObjectId;
-    if (fileReadInt32(stream, &nextObjectId) == -1) {
+    if (fileTell(stream) == size) {
         scriptsRestoreUniqueObjectIdCounter(OBJECT_ID_UNIQUE_START);
-        return true; // old save, stop gracefully
+        return true; // globals-only sidecar
     }
+
+    uint32_t encodedObjectId;
+    if (fileRead(&encodedObjectId, sizeof(encodedObjectId), 1, stream) != 1) {
+        return false;
+    }
+    // Older CE sidecars used the engine's big-endian writer for this word.
+    // Native sfall and current CE write it little-endian.
+    int nextObjectId = static_cast<int32_t>(legacyCeObjectId
+            ? SDL_SwapBE32(encodedObjectId)
+            : SDL_SwapLE32(encodedObjectId));
 
     // addedYears is one DWORD; each fake-perk section is a count followed
     // by packed 1096-byte FakePerk records (Perks::Save in real sfall).
     // Reading just the counts puts the arrays reader inside the first record.
     int32_t ignored;
-    if (fileRead(&ignored, sizeof(ignored), 1, stream) != 1) {
+    if (fileTell(stream) == size) {
         scriptsRestoreUniqueObjectIdCounter(nextObjectId);
-        return true; // old save, stop gracefully
+        return true;
     }
+    if (fileRead(&ignored, sizeof(ignored), 1, stream) != 1) {
+        return false;
+    }
+    // The three fake perk sections (sfall_perks.h): each a count, then
+    // 1096-byte records.
+    std::vector<unsigned char> perks;
     for (int section = 0; section < 3; section++) {
-        int32_t count;
-        if (fileRead(&count, sizeof(count), 1, stream) != 1) {
-            scriptsRestoreUniqueObjectIdCounter(nextObjectId);
-            return true; // old save, stop gracefully
+        uint32_t encodedCount;
+        if (fileRead(&encodedCount, sizeof(encodedCount), 1, stream) != 1) {
+            return false;
         }
         constexpr int kFakePerkSize = 1096;
-        if (count < 0 || count > (fileGetSize(stream) - fileTell(stream)) / kFakePerkSize) return false;
-        if (fileSeek(stream, count * kFakePerkSize, SEEK_CUR) != 0) return false;
+        constexpr uint32_t kMaxFakePerks = 4096;
+        uint32_t count = SDL_SwapLE32(encodedCount);
+        long pos = fileTell(stream);
+        long remaining = size - pos;
+        if (pos < 0 || remaining < 0 || count > kMaxFakePerks
+            || count > static_cast<unsigned long>(remaining) / kFakePerkSize) {
+            return false;
+        }
+        size_t start = perks.size();
+        perks.resize(start + 4 + static_cast<size_t>(count) * kFakePerkSize);
+        memcpy(perks.data() + start, &encodedCount, 4);
+        size_t records = static_cast<size_t>(count) * kFakePerkSize;
+        if (records != 0 && fileRead(perks.data() + start + 4, 1, records, stream) != records) return false;
     }
+    size_t consumed;
+    if (!sfallPerksDeserialize(perks.data(), perks.size(), &consumed)) return false;
 
     if (!sfallArraysLoad(stream)) {
         // Corrupted save.

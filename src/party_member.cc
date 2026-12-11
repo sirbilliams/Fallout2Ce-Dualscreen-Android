@@ -22,11 +22,13 @@
 #include "memory.h"
 #include "message.h"
 #include "object.h"
+#include "platform_compat.h"
 #include "proto.h"
 #include "proto_instance.h"
 #include "queue.h"
 #include "random.h"
 #include "scripts.h"
+#include "sfall_config.h"
 #include "skill.h"
 #include "stat.h"
 #include "string_parsers.h"
@@ -1414,9 +1416,17 @@ int partyMemberGetCurrentLevel(Object* object)
     return 0;
 }
 
-// partyMemberIncLevels
-// 0x495B60 partyMemberIncLevels
-int _partyMemberIncLevels()
+// SFALL: ddraw.ini [Misc] PartyMemberNonRandomLevelUp - no early level ups.
+static bool partyMemberNonRandomLevelUp()
+{
+    int value = 0;
+    configGetInt(&gSfallConfig, SFALL_CONFIG_MISC_KEY, "PartyMemberNonRandomLevelUp", &value);
+    return value != 0;
+}
+
+// The party's level ups for one of the player's ([only]: that member alone,
+// whatever the player's level and the chance - sfall's inc_npc_level).
+static int partyMemberIncLevelsImpl(Object* only)
 {
     int i;
     PartyMemberListItem* listItem;
@@ -1424,18 +1434,21 @@ int _partyMemberIncLevels()
     PartyMemberDescription* memberDescription;
     const char* name;
     int j;
-    int memberIndex;
     PartyMemberLevelUpInfo* levelUpInfo;
-    int levelMod;
     char* text;
     MessageListItem msg;
     char str[260];
     Rect levelUpMessageRect;
 
-    memberIndex = -1;
+    bool nonRandom = partyMemberNonRandomLevelUp();
+
     for (i = 1; i < gPartyMembersLength; i++) {
         listItem = &(gPartyMembers[i]);
         obj = listItem->object;
+
+        if (only != nullptr && obj != only) {
+            continue;
+        }
 
         if (partyMemberGetDescription(obj, &memberDescription) == -1) {
             // SFALL: NPC level fix.
@@ -1449,21 +1462,15 @@ int _partyMemberIncLevels()
         name = critterGetName(obj);
         debugPrint("\npartyMemberIncLevels: %s", name);
 
-        if (memberDescription->level_up_every == 0) {
-            continue;
-        }
-
+        int memberIndex = -1;
         for (j = 1; j < gPartyMemberDescriptionsLength; j++) {
             if (gPartyMemberPids[j] == obj->pid) {
                 memberIndex = j;
+                break;
             }
         }
 
         if (memberIndex == -1) {
-            continue;
-        }
-
-        if (pcGetStat(PC_STAT_LEVEL) < memberDescription->level_minimum) {
             continue;
         }
 
@@ -1473,25 +1480,26 @@ int _partyMemberIncLevels()
             continue;
         }
 
-        levelUpInfo->numLevelUps++;
-
-        levelMod = levelUpInfo->numLevelUps % memberDescription->level_up_every;
-        debugPrint("pm: levelMod: %d, Lvl: %d, Early: %d, Every: %d", levelMod, levelUpInfo->numLevelUps, levelUpInfo->isEarly, memberDescription->level_up_every);
-
-        // Party member level up with a probability that depends on how "far" we are in the current "level_up_every" progression.
-        // For example, if level_up_every is 5 and NPC observed 7 level ups with the player, 5 % 7 = 2, 2 * 100 / 5 = 40 (40% probability).
-        // If levelMod is 0 (so we got 5, 10, etc. levels in the example above), probability is 100% (no roll).
-        // If previous level up occured "early" (due to probability roll), then we skip until we get to levelMod = 0, to begin the next cycle.
-
-        if (levelUpInfo->isEarly != 0) {
-            if (levelMod == 0) {
-                levelUpInfo->isEarly = 0;
+        bool early = false;
+        if (only == nullptr) {
+            int every = memberDescription->level_up_every;
+            if (every <= 0 || pcGetStat(PC_STAT_LEVEL) < memberDescription->level_minimum) {
+                continue;
             }
-            continue;
-        }
 
-        if (levelMod != 0 && randomBetween(0, 100) > 100 * levelMod / memberDescription->level_up_every) {
-            continue;
+            int levelMod = ++levelUpInfo->numLevelUps % every;
+            debugPrint("pm: levelMod: %d, Lvl: %d, Early: %d, Every: %d", levelMod, levelUpInfo->numLevelUps, levelUpInfo->isEarly, every);
+            if (levelUpInfo->isEarly != 0) {
+                if (levelMod == 0) {
+                    levelUpInfo->isEarly = 0;
+                }
+                continue;
+            }
+
+            early = levelMod != 0;
+            if (early && (nonRandom || randomBetween(0, 100) > 100 * levelMod / every)) {
+                continue;
+            }
         }
 
         const ProtoId stageProtoId = ProtoId(memberDescription->level_pids[levelUpInfo->level]);
@@ -1502,7 +1510,7 @@ int _partyMemberIncLevels()
         }
 
         levelUpInfo->level = nextLevel;
-        if (levelMod != 0) {
+        if (early) {
             levelUpInfo->isEarly = 1;
         }
 
@@ -1525,6 +1533,53 @@ int _partyMemberIncLevels()
     }
 
     return 0;
+}
+
+// partyMemberIncLevels
+// 0x495B60 partyMemberIncLevels
+int _partyMemberIncLevels()
+{
+    return partyMemberIncLevelsImpl(nullptr);
+}
+
+// SFALL: inc_npc_level / get_npc_level find the member by pid or by name.
+static Object* partyMemberFind(int pid, const char* name)
+{
+    for (int index = 1; index < gPartyMembersLength; index++) {
+        Object* obj = gPartyMembers[index].object;
+        if (pid != 0 ? obj->pid == pid : (name != nullptr && compat_stricmp(critterGetName(obj), name) == 0)) {
+            return obj;
+        }
+    }
+    return nullptr;
+}
+
+void partyMemberIncLevel(int pid, const char* name)
+{
+    if (pid == 0 && (name == nullptr || name[0] == '\0')) {
+        return;
+    }
+    Object* member = partyMemberFind(pid, name);
+    if (member != nullptr) {
+        partyMemberIncLevelsImpl(member);
+    }
+}
+
+int partyMemberGetLevel(int pid, const char* name)
+{
+    if (pid == 0 && (name == nullptr || name[0] == '\0')) {
+        return -1;
+    }
+    Object* member = partyMemberFind(pid, name);
+    if (member == nullptr) {
+        return -1;
+    }
+    for (int index = 0; index < gPartyMemberDescriptionsLength; index++) {
+        if (gPartyMemberPids[index] == member->pid) {
+            return _partyMemberLevelUpInfoList[index].level;
+        }
+    }
+    return -1;
 }
 
 bool partyMemberEngineLevelUpEnabled()

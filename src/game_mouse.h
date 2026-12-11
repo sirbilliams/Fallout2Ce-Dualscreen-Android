@@ -38,6 +38,8 @@ enum GameMouseActionMenuItem : int {
     GAME_MOUSE_ACTION_MENU_ITEM_UNLOAD = 7,
     GAME_MOUSE_ACTION_MENU_ITEM_USE_SKILL = 8,
     GAME_MOUSE_ACTION_MENU_ITEM_PUSH = 9,
+    // SFALL: Party order attack - in combat, in place of talk.
+    GAME_MOUSE_ACTION_MENU_ITEM_ORDER_ATTACK = 10,
     GAME_MOUSE_ACTION_MENU_ITEM_COUNT,
 };
 

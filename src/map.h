@@ -15,9 +15,14 @@ namespace fallout {
 #define ORIGINAL_ISO_WINDOW_WIDTH 640
 #define ORIGINAL_ISO_WINDOW_HEIGHT 380
 
+enum class MapTileEncoding;
+extern MapTileEncoding gUnmarkedSavedMapTileEncoding;
+extern bool gSavedMapsUseMoreTiles;
+MapTileEncoding mapDefaultTileEncoding();
+
 // TODO: Probably not needed -> replace with array?
 struct TileData {
-    int tileFid[SQUARE_GRID_SIZE]; // contains two shortened 16 bit fids within (12 bit FrameId + 4 bit flags), lower half is floor tile fid and upper half is roof tile fid
+    int tileFid[SQUARE_GRID_SIZE]; // contains two shortened 16 bit fids within (14 bit FrameId + 2 bit flags), lower half is floor tile fid and upper half is roof tile fid
 };
 
 typedef struct MapHeader {

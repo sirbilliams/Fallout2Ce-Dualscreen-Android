@@ -1,5 +1,7 @@
 #include "main.h"
 
+#include "party_control.h"
+
 #ifdef FALLOUT_HD
 #include "hd/hd.h"
 #endif
@@ -27,6 +29,7 @@
 #include "game_mouse.h"
 #include "game_movie.h"
 #include "game_sound.h"
+#include "hero_appearance.h"
 #include "input.h"
 #include "kb.h"
 #include "loadsave.h"
@@ -44,6 +47,7 @@
 #include "scripts.h"
 #include "settings.h"
 #include "sfall_callbacks.h"
+#include "sfall_config.h"
 #include "sfall_global_scripts.h"
 #include "svga.h"
 #include "text_font.h"
@@ -149,7 +153,10 @@ int falloutMain(int argc, char** argv)
     }
 
     if (mainMenuWindowInit() == 0) {
-        bool done = muiIsEnabled() && !muiGamePickerRun();
+        // CE: A dev start (`--dev-load-game`, `--dev-new-game`) goes past the
+        // game picker as its Play would: automated tests on a device.
+        bool devStart = commandLineDevLoadGameSlot != -1 || commandLineDevNewGame;
+        bool done = muiIsEnabled() && !devStart && !muiGamePickerRun();
         while (!done) {
             keyboardReset();
             if (!backgoundSoundIsPlaying()) {
@@ -207,6 +214,9 @@ int falloutMain(int argc, char** argv)
                     char* mapNameCopy = compat_strdup(mapName != nullptr ? mapName : _mainMap);
                     _main_load_new(mapNameCopy);
                     free(mapNameCopy);
+
+                    // SFALL: Hero Appearance - the look chosen in creation.
+                    heroAppearanceOnGameStarted(true);
 
                     // SFALL: AfterNewGameStartHook.
                     sfall_gl_scr_exec_start_proc();
@@ -549,7 +559,8 @@ static void mainLoop()
             _main_game_paused = 0;
         }
 
-        if ((gDude->data.critter.combat.results & (DAM_DEAD | DAM_KNOCKED_OUT)) != 0) {
+        if ((partyControlRealDude()->data.critter.combat.results & (DAM_DEAD | DAM_KNOCKED_OUT)) != 0) {
+            partyControlEnd();
             endgameSetupDeathEnding(ENDGAME_DEATH_ENDING_REASON_DEATH);
             _main_show_death_scene = 1;
             _game_user_wants_to_quit = GAME_QUIT_REQUEST_MAIN_MENU;
@@ -766,7 +777,8 @@ static int _mainDeathGrabTextFile(const char* fileName, char* dest)
     }
 
     char path[COMPAT_MAX_PATH];
-    snprintf(path, sizeof(path), "text\\%s\\cuts\\%s%s", settings.system.language.c_str(), p + 1, ".TXT");
+    // SFALL: FemaleDialogMsgs=2 - a female player's subtitles.
+    snprintf(path, sizeof(path), "text\\%s\\%s\\%s%s", settings.system.language.c_str(), sfallFemaleTexts(2) ? "cuts_female" : "cuts", p + 1, ".TXT");
 
     File* stream = fileOpen(path, "rt");
     if (stream == nullptr) {

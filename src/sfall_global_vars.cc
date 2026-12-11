@@ -1,5 +1,7 @@
 #include "sfall_global_vars.h"
 
+#include <SDL_endian.h>
+
 #include <cstdint>
 #include <cstring>
 #include <unordered_map>
@@ -21,6 +23,9 @@ struct GlobalVarEntry {
 };
 
 #pragma pack(pop)
+
+static_assert(sizeof(GlobalVarEntry) == 16);
+constexpr uint32_t kMaxGlobalVars = 1 << 20;
 
 static bool sfall_gl_vars_store(uint64_t key, int value);
 static bool sfall_gl_vars_fetch(uint64_t key, int& value);
@@ -52,15 +57,18 @@ void sfall_gl_vars_exit()
 
 bool sfall_gl_vars_save(File* stream)
 {
-    int count = static_cast<int>(sfall_gl_vars_state->vars.size());
+    if (sfall_gl_vars_state->vars.size() > kMaxGlobalVars) {
+        return false;
+    }
+    uint32_t count = SDL_SwapLE32(static_cast<uint32_t>(sfall_gl_vars_state->vars.size()));
     if (fileWrite(&count, sizeof(count), 1, stream) != 1) {
         return false;
     }
 
     GlobalVarEntry entry = { 0 };
     for (auto& pair : sfall_gl_vars_state->vars) {
-        entry.key = pair.first;
-        entry.value = pair.second;
+        entry.key = SDL_SwapLE64(pair.first);
+        entry.value = static_cast<int32_t>(SDL_SwapLE32(static_cast<uint32_t>(pair.second)));
 
         if (fileWrite(&entry, sizeof(entry), 1, stream) != 1) {
             return false;
@@ -72,24 +80,30 @@ bool sfall_gl_vars_save(File* stream)
 
 bool sfall_gl_vars_load(File* stream)
 {
-    int count;
+    uint32_t count;
     if (fileRead(&count, sizeof(count), 1, stream) != 1) {
         return false;
     }
+    count = SDL_SwapLE32(count);
+    long pos = fileTell(stream);
+    long remaining = xfileGetSize(stream) - pos;
+    if (pos < 0 || remaining < 0 || count > kMaxGlobalVars
+        || count > static_cast<unsigned long>(remaining) / sizeof(GlobalVarEntry)) {
+        return false;
+    }
 
-    sfall_gl_vars_state->vars.reserve(count);
-
-    GlobalVarEntry entry;
-    while (count > 0) {
+    std::unordered_map<uint64_t, int> vars;
+    vars.reserve(count);
+    for (uint32_t index = 0; index < count; index++) {
+        GlobalVarEntry entry;
         if (fileRead(&entry, sizeof(entry), 1, stream) != 1) {
             return false;
         }
-
-        sfall_gl_vars_state->vars[entry.key] = static_cast<int>(entry.value);
-
-        count--;
+        vars[SDL_SwapLE64(entry.key)] = static_cast<int32_t>(SDL_SwapLE32(static_cast<uint32_t>(entry.value)));
     }
-
+    for (const auto& [key, value] : vars) {
+        sfall_gl_vars_state->vars[key] = value;
+    }
     return true;
 }
 
@@ -99,7 +113,9 @@ bool sfall_gl_vars_store(const char* key, int value)
         return false;
     }
 
-    uint64_t numericKey = *(reinterpret_cast<const uint64_t*>(key));
+    uint64_t numericKey;
+    memcpy(&numericKey, key, sizeof(numericKey));
+    numericKey = SDL_SwapLE64(numericKey);
     return sfall_gl_vars_store(numericKey, value);
 }
 
@@ -114,7 +130,9 @@ bool sfall_gl_vars_fetch(const char* key, int& value)
         return false;
     }
 
-    uint64_t numericKey = *(reinterpret_cast<const uint64_t*>(key));
+    uint64_t numericKey;
+    memcpy(&numericKey, key, sizeof(numericKey));
+    numericKey = SDL_SwapLE64(numericKey);
     return sfall_gl_vars_fetch(numericKey, value);
 }
 

@@ -14,10 +14,15 @@ typedef char* StrdupProc(const char* string);
 int dbOpen(const char* filePath1, const char* filePath2 = nullptr);
 int db_total();
 void dbCloseAll();
-int dbGetFileSize(const char* filePath, int* sizePtr);
+enum class FileLookup {
+    All,
+    PhysicalOnly,
+};
+
+int dbGetFileSize(const char* filePath, int* sizePtr, FileLookup lookup = FileLookup::All);
 int dbGetFileContents(const char* filePath, void* ptr);
 int fileClose(File* stream);
-File* fileOpen(const char* filename, const char* mode);
+File* fileOpen(const char* filename, const char* mode, FileLookup lookup = FileLookup::All);
 int filePrintFormatted(File* stream, const char* format, ...);
 int fileReadChar(File* stream);
 char* fileReadString(char* str, size_t size, File* stream);

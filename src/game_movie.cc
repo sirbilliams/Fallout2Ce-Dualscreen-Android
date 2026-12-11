@@ -21,6 +21,7 @@
 #include "palette.h"
 #include "platform_compat.h"
 #include "settings.h"
+#include "sfall_config.h"
 #include "svga.h"
 #include "text_font.h"
 #include "touch.h"
@@ -510,7 +511,8 @@ static char* gameMovieBuildSubtitlesFilePath(char* movieFilePath)
         path = separator + 1;
     }
 
-    snprintf(gGameMovieSubtitlesFilePath, sizeof(gGameMovieSubtitlesFilePath), "text\\%s\\cuts\\%s", settings.system.language.c_str(), path);
+    // SFALL: FemaleDialogMsgs=2 - a female player's subtitles.
+    snprintf(gGameMovieSubtitlesFilePath, sizeof(gGameMovieSubtitlesFilePath), "text\\%s\\%s\\%s", settings.system.language.c_str(), sfallFemaleTexts(2) ? "cuts_female" : "cuts", path);
 
     char* pch = strrchr(gGameMovieSubtitlesFilePath, '.');
     if (pch != nullptr) {
@@ -518,6 +520,8 @@ static char* gameMovieBuildSubtitlesFilePath(char* movieFilePath)
     }
 
     strcpy(gGameMovieSubtitlesFilePath + strlen(gGameMovieSubtitlesFilePath), ".SVE");
+
+    debugPrint("Movie subtitles: %s\n", gGameMovieSubtitlesFilePath);
 
     return gGameMovieSubtitlesFilePath;
 }

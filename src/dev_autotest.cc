@@ -5,6 +5,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#ifdef __ANDROID__
+#include <unistd.h>
+#endif
 
 #include <algorithm>
 #include <set>
@@ -16,6 +19,8 @@
 #include "actions.h"
 #include "animation.h"
 #include "art.h"
+#include "audio.h"
+#include "automap.h"
 #include "bottom_screen.h"
 #include "character_editor.h"
 #include "color.h"
@@ -30,11 +35,13 @@
 #include "game_movie.h"
 #include "game_sound.h"
 #include "gamepad.h"
+#include "hero_appearance.h"
 #include "input.h"
 #include "interface.h"
 #include "inventory.h"
 #include "item.h"
 #include "kb.h"
+#include "light.h"
 #include "loadsave.h"
 #include "map.h"
 #include "map_hints.h"
@@ -48,16 +55,24 @@
 #include "mui_notify.h"
 #include "mui_pad.h"
 #include "object.h"
+#include "party_control.h"
 #include "party_member.h"
+#include "party_order_attack.h"
 #include "perf_monitor.h"
 #include "perk.h"
 #include "platform_compat.h"
 #include "player_commands.h"
 #include "preferences.h"
+#include "proto.h"
 #include "save_compatibility.h"
 #include "save_storage.h"
 #include "scripts.h"
 #include "settings.h"
+#include "sfall_filesystem.h"
+#include "sfall_memory.h"
+#include "sfall_perks.h"
+#include "sfall_script_hooks.h"
+#include "sfall_vfs.h"
 #include "skill.h"
 #include "sound.h"
 #include "stat.h"
@@ -69,9 +84,11 @@
 #include "touch_controls.h"
 #include "touch_hud.h"
 #include "touch_log.h"
+#include "trait.h"
 #include "window_manager.h"
 #include "world_view.h"
 #include "worldmap.h"
+#include "xfile.h"
 
 namespace fallout {
 
@@ -305,6 +322,69 @@ enum DevAutotestAction {
     // Logs how long sound effect `widget` of dude's animation plays
     // (`animationLoadSoundEffect`: combat speed makes it shorter).
     DEV_AUTOTEST_ACTION_LOG_ANIMATION_SOUND,
+    // Logs the frame rate and frame count the game loads for critter
+    // `widget`'s walk and the frame rate in the file on disk (sfall's virtual files change
+    // what the game sees: RPU's walking speed).
+    DEV_AUTOTEST_ACTION_LOG_ART_FPS,
+    // A virtual file `widget` holding int [a], kept in saves (a script's
+    // fs_create, fs_write_int, fs_resize -1).
+    DEV_AUTOTEST_ACTION_VFS_KEEP,
+    // Logs whether virtual file `widget` holds int [a].
+    DEV_AUTOTEST_ACTION_VFS_CHECK,
+    // sfall hooks as fo2tweaks' scripts use them ([a]): 0 - the map's light
+    // set to the least (HOOK_SETLIGHTING), 1 - a script setting GVAR_GIGALO
+    // (HOOK_SETGLOBALVAR), 2 - pointing at the tile under the cursor with a
+    // grenade (HOOK_TARGETOBJECT), 3 - clicking it, 4 - the grenade's blast
+    // there (HOOK_ONEXPLOSION).
+    DEV_AUTOTEST_ACTION_HOOK_PROBE,
+    // Wait for party member [a] to reach stage [b], optionally on map [c].
+    DEV_AUTOTEST_ACTION_EXPECT_NPC_LEVEL,
+    // A fake perk `widget` of rank [a] with skilldex picture [b] (sfall's
+    // set_fake_perk, as RPU's Toaster).
+    DEV_AUTOTEST_ACTION_SET_FAKE_PERK,
+    // Logs the character screen's perks list.
+    DEV_AUTOTEST_ACTION_LOG_PERKS_FOLDER,
+    // Logs whether the player may save now (sfall's SaveInCombatFix).
+    DEV_AUTOTEST_ACTION_LOG_SAVE_ALLOWED,
+    // Logs global variable [a].
+    DEV_AUTOTEST_ACTION_LOG_GVAR,
+    // The automap's motion sensor switched on: logs what it says and the
+    // sensor's charges (sfall's MotionScannerFlags).
+    DEV_AUTOTEST_ACTION_LOG_SCANNER,
+    // Logs the text colors of the extra interface boxes (sfall's
+    // BoxBarColours).
+    DEV_AUTOTEST_ACTION_LOG_BOX_COLORS,
+    DEV_AUTOTEST_ACTION_LOG_INVENTORY_MEMORY,
+    DEV_AUTOTEST_ACTION_INVENTORY_MEMORY_SWAP,
+    // The music file for 01hub and whether it decodes, the inventory
+    // portrait's turn delay (sfall's AllowDShowSound, SpeedInventoryPCRotation).
+    DEV_AUTOTEST_ACTION_LOG_DEVICE_SETTINGS,
+    // `a` 0: leather armor on (the tribal look has no pistol art, as the
+    // original game). 1: an empty 10mm pistol and ammo in the bar's hand,
+    // reloaded as its button does; logs whether the player then animates
+    // (PlayIdleAnimOnReload).
+    DEV_AUTOTEST_ACTION_RELOAD_IDLE,
+    // The player's current animation.
+    DEV_AUTOTEST_ACTION_LOG_POSE,
+    // The objects on the dude's elevation the pointer can pick: for each
+    // one with a pixel on the map's buffer, whether the game finds an
+    // object at that pixel (the scan of the tiles around it).
+    DEV_AUTOTEST_ACTION_LOG_PICKABLE,
+    // Hero Appearance: [a] 0 - set_hero_style [b], 1 - set_hero_race [b].
+    DEV_AUTOTEST_ACTION_HERO_SET,
+    // sfall's set_dude_obj: [a] 0 - control the party member of
+    // `ADD_PARTY_MEMBER`, given 100 xp by script while controlled; 1 - back
+    // to the player; 2 - neither (gl_partycontrol decides in combat). Logs
+    // what the player's state is then.
+    DEV_AUTOTEST_ACTION_PARTY_CONTROL,
+    DEV_AUTOTEST_ACTION_ASSERT_PARTY_LIFECYCLE,
+    // sfall's party order attack with the party member of
+    // `ADD_PARTY_MEMBER`: [a] 0 - log whether it's on and the member's action
+    // menu; 1 - choose the order from the menu (the target picker runs, the
+    // next steps tap in it); 2 - log the member's order and the AI's target.
+    DEV_AUTOTEST_ACTION_PARTY_ORDER,
+    // Logs the player's look, his art's entry, its file and whether it loads.
+    DEV_AUTOTEST_ACTION_LOG_HERO,
     // Moves the map view by ([a], [b]) screen pixels every frame for [c]
     // frames (a finger dragging it).
     DEV_AUTOTEST_ACTION_PAN_FRAMES,
@@ -402,6 +482,19 @@ struct DevAutotestStep {
 };
 
 static void devAutotestLog(const char* format, ...);
+
+// The scenario's end. On Android exit() runs the static destructors from the
+// SDL thread while the Java side still runs and crashes there (a crash dialog
+// over every run): the logs flushed, the process ends without them.
+[[noreturn]] static void devAutotestExit(int code)
+{
+#ifdef __ANDROID__
+    fflush(nullptr);
+    _exit(code);
+#else
+    exit(code);
+#endif
+}
 static void devAutotestCheckDudeRoundTrip();
 
 static const DevAutotestStep kDevAutotestSteps[] = {
@@ -1111,6 +1204,70 @@ static bool gDevAutotestStartWindowsTaken = false;
 static Object* gDevAutotestCorpse = nullptr;
 static Object* gDevAutotestPartyMember = nullptr;
 
+static void devAutotestAssertPartyLifecycle()
+{
+    auto check = [](bool ok, const char* message) {
+        if (!ok) {
+            devAutotestLog("autotest failed: party control: %s\n", message);
+            devAutotestExit(EXIT_FAILURE);
+        }
+    };
+
+    Object* player = gDude;
+    Object* sulik = gDevAutotestPartyMember;
+    Object* other = nullptr;
+    Object* weapon = nullptr;
+    Object* replacement = nullptr;
+    check(sulik != nullptr && objectCreateWithProtoId(&other, ProtoId(CritterProtoTypeId::Marcus)) == 0, "two companions");
+    objectSetLocation(other, tileGetTileInDirection(player->tile, ROTATION_SW, 2), player->elevation, nullptr);
+    check(objectCreateWithProtoId(&weapon, ProtoId(6)) == 0
+            && objectCreateWithProtoId(&replacement, ProtoId(6)) == 0
+            && itemAdd(sulik, weapon, 1) == 0
+            && inventoryEquipFunc(sulik, weapon, HAND_RIGHT, false) == 0,
+        "equip Sulik's first sledgehammer");
+
+    const int oldXp = pcGetStat(PC_STAT_EXPERIENCE);
+    const int swiftLearner = perkGetRank(player, PERK_SWIFT_LEARNER);
+    partyControlSwitchToCritter(sulik);
+    check(!lsgCombatSaveAllowed() && !lsgCanSuspendSave()
+            && lsgSaveGameToSlot(9, "Control guard") == -1 && lsgMobileSaveGame(9, "Control guard") == -1,
+        "manual, suspend and direct saves must reject the companion");
+    check(partyControlHoldExperience(100), "hold Sulik's experience");
+    interfaceSetCurrentHand(HAND_RIGHT);
+    interfaceItemStates()[HAND_RIGHT].action = INTERFACE_ITEM_ACTION_SECONDARY;
+
+    Proto* playerProto;
+    Proto* sulikProto;
+    check(protoGetProto(player, &playerProto) == 0 && protoGetProto(sulik, &sulikProto) == 0, "actor prototypes");
+    playerProto->critter.data.flags &= ~CRITTER_DUDE_RADIATED;
+    sulikProto->critter.data.flags &= ~CRITTER_DUDE_RADIATED;
+    check(critterAdjustRadiation(player, 100) == 0
+            && (playerProto->critter.data.flags & CRITTER_DUDE_RADIATED) != CRITTER_NONE
+            && (sulikProto->critter.data.flags & CRITTER_DUDE_RADIATED) == CRITTER_NONE,
+        "radiation must mark the real player");
+
+    partyControlSwitchToCritter(other);
+    check(partyControlHoldExperience(200), "hold second companion's experience");
+    check(inventoryUnequipFunc(sulik, HAND_RIGHT, false) == 0 && itemRemove(sulik, weapon, 1) == 0,
+        "remove previous sledgehammer");
+    check(objectDestroy(weapon, nullptr) == 0 && itemAdd(sulik, replacement, 1) == 0
+            && inventoryEquipFunc(sulik, replacement, HAND_RIGHT, false) == 0,
+        "equip a different instance of the same weapon");
+    partyControlSwitchToCritter(sulik);
+    const auto& hand = interfaceItemStates()[HAND_RIGHT];
+    check(hand.item == replacement && hand.action == INTERFACE_ITEM_ACTION_SECONDARY, "restore mode on the live weapon");
+    critterKill(sulik, ANIM_INVALID, true);
+    check(gDude == player && !partyControlIsNpcControlled() && _game_user_wants_to_quit == GAME_QUIT_REQUEST_NONE,
+        "companion death must return control to the living player");
+    check(pcGetStat(PC_STAT_EXPERIENCE) == oldXp + 300 + 15 * swiftLearner,
+        "award both companions' experience once");
+
+    partyControlSwitchToCritter(other);
+    partyControlOnMapExit();
+    check(gDude == player && !partyControlIsNpcControlled(), "map exit restores the player");
+    devAutotestLog("  party lifecycle: saves, weapon replacement, radiation, XP, death and map exit PASS\n");
+}
+
 // What the mods fixtures override: line 20 of misc.msg (the main menu's
 // copyright line).
 static std::string devAutotestReadMiscLine20()
@@ -1140,7 +1297,7 @@ static void devAutotestModsRemount(const char* listText)
     ModList list;
     if (!modListParse(listText, &list) || !modProfileSetActive("T") || !modProfileSaveList(list)) {
         devAutotestLog("FAIL: profile T's list '%s' not written (run tools/mods-fixtures.sh first)\n", listText);
-        exit(EXIT_FAILURE);
+        devAutotestExit(EXIT_FAILURE);
     }
 
     dbCloseAll();
@@ -1173,7 +1330,7 @@ static void devAutotestModsExpectLine(const char* what, const char* expected)
     bool ok = actual == expected;
     devAutotestLog("  %s: misc.msg line 20 = '%s' (want '%s'): %s\n", what, actual.c_str(), expected, ok ? "PASS" : "FAIL");
     if (!ok) {
-        exit(EXIT_FAILURE);
+        devAutotestExit(EXIT_FAILURE);
     }
 }
 
@@ -1190,7 +1347,7 @@ static void devAutotestModsCase(int index)
         devAutotestLog("  original line 20: '%s'\n", originalLine.c_str());
         if (originalLine.compare(0, 7, "MODTEST") == 0 || originalLine[0] == '<') {
             devAutotestLog("FAIL: original line 20 is not Fallout's text\n");
-            exit(EXIT_FAILURE);
+            devAutotestExit(EXIT_FAILURE);
         }
         devAutotestModsRemount("+fixture-a\n-fixture-b\n");
         devAutotestModsExpectLine("+a", "MODTEST A");
@@ -1216,7 +1373,7 @@ static void devAutotestModsCase(int index)
         bool ok = rc != -1 && same == SaveCompatibility::kSame;
         devAutotestLog("  same mods: compatibility %d: %s\n", static_cast<int>(same), ok ? "PASS" : "FAIL");
         if (!ok) {
-            exit(EXIT_FAILURE);
+            devAutotestExit(EXIT_FAILURE);
         }
 
         devAutotestModsRemount("-fixture-a\n-fixture-b\n");
@@ -1233,7 +1390,7 @@ static void devAutotestModsCase(int index)
         devAutotestLog("  fixture-a disabled: compatibility %d (x is %d), removed listed %d: %s\n",
             static_cast<int>(now), static_cast<int>(SaveCompatibility::kUnlikely), removed ? 1 : 0, ok ? "PASS" : "FAIL");
         if (!ok) {
-            exit(EXIT_FAILURE);
+            devAutotestExit(EXIT_FAILURE);
         }
         break;
     }
@@ -1256,6 +1413,25 @@ static const DevAutotestStep kDevAutotestModsSteps[] = {
 // Mods screen (starts on the title screen, profile "T" active with
 // +fixture-a +fixture-b): MODS, switch row 0 off, move row 1 up, Back saves
 // the list and asks for a restart.
+// The mod manager's compatibility report: Check scans what the game mounted
+// and lists every archive with its verdict; Back returns to the list.
+static const DevAutotestStep kDevAutotestModCompatSteps[] = {
+    { DEV_AUTOTEST_ACTION_NONE, 0, 0, 0, 40, "mc00_title" },
+    // From the game picker's Fallout 2 page when the game starts there,
+    // else from the main menu.
+    { DEV_AUTOTEST_ACTION_MUI_TAP, 0, 0, 0, 30, "mc00b_fallout2", "picker.page.0" },
+    { DEV_AUTOTEST_ACTION_MUI_TAP, 0, 0, 0, 40, "mc00c_picker_mods", "picker.mods" },
+    { DEV_AUTOTEST_ACTION_MUI_TAP, 0, 0, 0, 40, "mc01_mods", "mainmenu.mods" },
+    { DEV_AUTOTEST_ACTION_CHECK_WIDGET, 1, 0, 0, 1, "mc02_check_shown", "mods.check" },
+    { DEV_AUTOTEST_ACTION_MUI_TAP, 0, 0, 0, 90, "mc03_report", "mods.check" },
+    { DEV_AUTOTEST_ACTION_CHECK_WIDGET, 1, 0, 0, 1, "mc04_row_shown", "mods.report.row.0" },
+    { DEV_AUTOTEST_ACTION_CHECK_WIDGET, 0, 0, 0, 1, "mc05_list_hidden", "mods.add" },
+    { DEV_AUTOTEST_ACTION_MUI_TAP, 0, 0, 0, 90, "mc06_again", "mods.report.again" },
+    { DEV_AUTOTEST_ACTION_CHECK_WIDGET, 1, 0, 0, 1, "mc07_row_shown", "mods.report.row.0" },
+    { DEV_AUTOTEST_ACTION_MUI_TAP, 0, 0, 0, 30, "mc08_back", "mods.report.back" },
+    { DEV_AUTOTEST_ACTION_CHECK_WIDGET, 1, 0, 0, 1, "mc09_list_again", "mods.add" },
+};
+
 static const DevAutotestStep kDevAutotestModsUiSteps[] = {
     { DEV_AUTOTEST_ACTION_NONE, 0, 0, 0, 40, "mu00_title" },
     { DEV_AUTOTEST_ACTION_CHECK_WIDGET, 1, 0, 0, 1, "mu01_mods_button_shown", "mainmenu.mods" },
@@ -1528,12 +1704,18 @@ static void devAutotestAttachScript(Object* critter, const char* fileName)
     devAutotestLog("  script %s (index %d)\n", fileName, index);
 }
 
-static Object* devAutotestFindNearestCritter()
+// [lootable]: only one whose body can be looted (no NO_STEAL flag), not in
+// the party.
+static Object* devAutotestFindNearestCritter(bool lootable = false)
 {
     Object* critter = nullptr;
     int bestDistance = 0;
     for (Object* object = objectFindFirstAtElevation(gElevation); object != nullptr; object = objectFindNextAtElevation()) {
         if (object == gDude || FrmId(object).objectType() != OBJ_TYPE_CRITTER || (object->flags & OBJECT_HIDDEN) != 0 || critterIsDead(object)) {
+            continue;
+        }
+
+        if (lootable && (critterFlagCheck(object, CRITTER_NO_STEAL) || objectIsPartyMember(object))) {
             continue;
         }
 
@@ -2489,9 +2671,7 @@ static const DevAutotestStep kDevAutotestCombatPanelSteps[] = {
         { DEV_AUTOTEST_ACTION_TIME_DUDE_ANIMATION, 0, 4, ROTATION_SW, 200, prefix "_walk" },       \
         { DEV_AUTOTEST_ACTION_TIME_DUDE_ANIMATION, 1, 4, ROTATION_NE, 200, prefix "_run" },        \
         { DEV_AUTOTEST_ACTION_TIME_DUDE_ANIMATION, 2, ANIM_THROW_PUNCH, 0, 120, prefix "_punch" }, \
-    {                                                                                              \
-        DEV_AUTOTEST_ACTION_LOG_ANIMATION_SOUND, 0, 0, 0, 1, prefix "_burst_sound", "WAH2XXX2"     \
-    }
+        { DEV_AUTOTEST_ACTION_LOG_ANIMATION_SOUND, 0, 0, 0, 1, prefix "_burst_sound", "WAH2XXX2" }
 
 static const DevAutotestStep kDevAutotestCombatSpeedSteps[] = {
     { DEV_AUTOTEST_ACTION_NONE, 0, 0, 0, 30, "v00_start" },
@@ -2507,6 +2687,196 @@ static const DevAutotestStep kDevAutotestCombatSpeedSteps[] = {
 };
 
 #undef COMBAT_SPEED_ROUND
+
+// sfall's virtual files over a loaded save of a game with RPU
+// (`--dev-load-game=<slot>`, ddraw.ini UseFileSystemOverride=1): the slow
+// walkers' FRMs as RPU's gl_k_walking_speed changed them, a file kept in
+// saves through a save and load (slot 10: overwritten, so not on a player's install).
+static const DevAutotestStep kDevAutotestVirtualFilesSteps[] = {
+    { DEV_AUTOTEST_ACTION_NONE, 0, 0, 0, 60, "f00_start" },
+    { DEV_AUTOTEST_ACTION_LOG_ART_FPS, 0, 0, 0, 1, "f01_robot", "marobt" },
+    { DEV_AUTOTEST_ACTION_LOG_ART_FPS, 0, 0, 0, 1, "f02_guard", "navgul" },
+    { DEV_AUTOTEST_ACTION_VFS_KEEP, 4660, 0, 0, 1, "f03_keep", "test\\kept.bin" },
+    { DEV_AUTOTEST_ACTION_SAVE_GAME, 9, 0, 0, 10, "f04_save", "VFSTEST" },
+    { DEV_AUTOTEST_ACTION_LOAD_GAME, 9, 0, 0, 60, "f05_load" },
+    { DEV_AUTOTEST_ACTION_VFS_CHECK, 4660, 0, 0, 1, "f06_kept", "test\\kept.bin" },
+    { DEV_AUTOTEST_ACTION_LOG_ART_FPS, 0, 0, 0, 1, "f07_robot_again", "marobt" },
+};
+
+// sfall hooks over a loaded save of a game with fo2tweaks (its ini:
+// min_light_level=50, gigolo_limit=3, improved_grenades=1): each script's
+// debug line in debug.log says it ran ("light level too low", "game is trying
+// to set gigolo", "create throwing target", "explosion_handler").
+static const DevAutotestStep kDevAutotestHooksSteps[] = {
+    { DEV_AUTOTEST_ACTION_NONE, 0, 0, 0, 60, "h00_start" },
+    { DEV_AUTOTEST_ACTION_HOOK_PROBE, 0, 0, 0, 1, "h01_light" },
+    { DEV_AUTOTEST_ACTION_HOOK_PROBE, 1, 0, 0, 1, "h02_gvar" },
+    { DEV_AUTOTEST_ACTION_EQUIP_ITEM, 25, 1, 0, 5, "h03_grenade" },
+    { DEV_AUTOTEST_ACTION_MOUSE_CURSOR_AT, 1, 0, 0, 5, "h04_cursor" },
+    { DEV_AUTOTEST_ACTION_HOOK_PROBE, 2, 0, 0, 1, "h05_point" },
+    { DEV_AUTOTEST_ACTION_HOOK_PROBE, 3, 0, 0, 1, "h06_click" },
+    { DEV_AUTOTEST_ACTION_HOOK_PROBE, 4, 0, 0, 1, "h07_blast" },
+};
+
+// sfall's ddraw.ini fixes over a loaded save: CarPlacedTileFix (the car's
+// tile, gvar 633, reset on the world map), SaveInCombatFix (saving in combat
+// only at the start of the player's turn).
+static const DevAutotestStep kDevAutotestSfallFixesSteps[] = {
+    { DEV_AUTOTEST_ACTION_NONE, 0, 0, 0, 60, "x00_start" },
+    { DEV_AUTOTEST_ACTION_LOG_SAVE_ALLOWED, 0, 0, 0, 1, "x01_save_out_of_combat" },
+    { DEV_AUTOTEST_ACTION_MOVE_NEAR_CRITTER, 6, 0, 0, 20, "x02_near_critter" },
+    { DEV_AUTOTEST_ACTION_START_COMBAT, 0, 0, 0, 60, "x03_combat" },
+    { DEV_AUTOTEST_ACTION_LOG_SAVE_ALLOWED, 0, 0, 0, 1, "x04_save_turn_start" },
+    { DEV_AUTOTEST_ACTION_SET_ACTION_POINTS, 3, 0, 0, 1, "x05_spent_ap" },
+    { DEV_AUTOTEST_ACTION_LOG_SAVE_ALLOWED, 0, 0, 0, 1, "x06_save_spent" },
+    { DEV_AUTOTEST_ACTION_SET_GVAR, 633, 12345, 0, 1, "x07_car_tile" },
+    { DEV_AUTOTEST_ACTION_OPEN_WORLDMAP, 0, 0, 0, 30, "x08_worldmap" },
+    { DEV_AUTOTEST_ACTION_LOG_GVAR, 633, 0, 0, 1, "x09_car_tile_after" },
+};
+
+// sfall's Hero Appearance over a loaded save of a game with RPU
+// (EnableHeroAppearanceMod=1, its appearance\ files): the player's art from
+// each look, a save and load keeping it (slot 10: overwritten, so not on a
+// player's install).
+static const DevAutotestStep kDevAutotestHeroSteps[] = {
+    { DEV_AUTOTEST_ACTION_NONE, 0, 0, 0, 60, "e00_start" },
+    { DEV_AUTOTEST_ACTION_LOG_HERO, 0, 0, 0, 1, "e00_saved_look" },
+    { DEV_AUTOTEST_ACTION_HERO_SET, 1, 0, 0, 10, "e00_to_default" },
+    { DEV_AUTOTEST_ACTION_LOG_HERO, 0, 0, 0, 1, "e01_default" },
+    { DEV_AUTOTEST_ACTION_HERO_SET, 0, 1, 0, 10, "e02_style1" },
+    { DEV_AUTOTEST_ACTION_LOG_HERO, 0, 0, 0, 1, "e03_style1_log" },
+    { DEV_AUTOTEST_ACTION_HERO_SET, 0, 7, 0, 10, "e04_style_missing" },
+    { DEV_AUTOTEST_ACTION_LOG_HERO, 0, 0, 0, 1, "e05_style_missing_log" },
+    { DEV_AUTOTEST_ACTION_HERO_SET, 1, 2, 0, 10, "e06_race2" },
+    { DEV_AUTOTEST_ACTION_LOG_HERO, 0, 0, 0, 1, "e07_race2_log" },
+    { DEV_AUTOTEST_ACTION_SAVE_GAME, 9, 0, 0, 10, "e08_save", "HEROTEST" },
+    { DEV_AUTOTEST_ACTION_HERO_SET, 1, 0, 0, 10, "e09_back_to_default" },
+    { DEV_AUTOTEST_ACTION_LOAD_GAME, 9, 0, 0, 60, "e10_load" },
+    { DEV_AUTOTEST_ACTION_LOG_HERO, 0, 0, 0, 1, "e11_loaded_log" },
+};
+
+// sfall's inventory offsets on a Fallout 2 install with Inventory Filter
+// (AllowUnsafeScripting=1, run with [touch] mobile_ui=0):
+// the game's loot window with Inventory Filter's windows on it, its bag
+// depth and portrait read, then what its party member switch writes and
+// calls (the portrait's art and rotation, display_body).
+static const DevAutotestStep kDevAutotestInvMemorySteps[] = {
+    { DEV_AUTOTEST_ACTION_NONE, 0, 0, 0, 30, "v00_map" },
+    { DEV_AUTOTEST_ACTION_GIVE_ITEM, 46, 0, 0, 1, "v01_give_bag" },
+    { DEV_AUTOTEST_ACTION_GIVE_ITEM, 74, 0, 0, 1, "v02_give_armor" },
+    { DEV_AUTOTEST_ACTION_KILL_CRITTER, 1, 0, 0, 60, "v03_kill" },
+    { DEV_AUTOTEST_ACTION_GIVE_CORPSE_ITEM, 29, 0, 0, 1, "v04_corpse_ammo" },
+    { DEV_AUTOTEST_ACTION_CENTER_CORPSE, 0, 0, 0, 10, "v05_center" },
+    { DEV_AUTOTEST_ACTION_OPEN_LOOT_CORPSE, 0, 0, 0, 240, "v06_loot" },
+    { DEV_AUTOTEST_ACTION_LOG_INVENTORY_MEMORY, 0, 0, 0, 1, "v07_memory" },
+    { DEV_AUTOTEST_ACTION_LOG_NEW_WINDOWS, 0, 0, 0, 1, "v08_windows" },
+    { DEV_AUTOTEST_ACTION_INVENTORY_MEMORY_SWAP, 0, 0, 0, 30, "v11_swap" },
+    { DEV_AUTOTEST_ACTION_LOG_INVENTORY_MEMORY, 0, 0, 0, 1, "v12_memory" },
+    { DEV_AUTOTEST_ACTION_KEY, SDL_SCANCODE_ESCAPE, 0, 0, 30, "v13_closed" },
+    { DEV_AUTOTEST_ACTION_LOG_INVENTORY_MEMORY, 0, 0, 0, 1, "v14_memory" },
+};
+
+// sfall's set_dude_obj over a loaded save: control Sulik, then the player
+// again.
+static const DevAutotestStep kDevAutotestPartyControlSteps[] = {
+    { DEV_AUTOTEST_ACTION_NONE, 0, 0, 0, 30, "x00_map" },
+    { DEV_AUTOTEST_ACTION_ADD_PARTY_MEMBER, 97, 0, 0, 10, "x01_sulik" },
+    { DEV_AUTOTEST_ACTION_PARTY_CONTROL, 1, 0, 0, 1, "x02_player" },
+    { DEV_AUTOTEST_ACTION_PARTY_CONTROL, 0, 0, 0, 10, "x03_sulik" },
+    { DEV_AUTOTEST_ACTION_PARTY_CONTROL, 1, 0, 0, 10, "x04_player" },
+    { DEV_AUTOTEST_ACTION_ASSERT_PARTY_LIFECYCLE, 0, 0, 0, 1, "x05_lifecycle" },
+};
+
+// gl_partycontrol over a loaded save with [CombatControl] Mode=2: combat
+// with Sulik next to the player, each turn ended as END TURN does (the
+// touch-only build takes no keys).
+static const DevAutotestStep kDevAutotestPartyCombatSteps[] = {
+    { DEV_AUTOTEST_ACTION_NONE, 0, 0, 0, 30, "y00_map" },
+    { DEV_AUTOTEST_ACTION_ADD_PARTY_MEMBER, 97, 1, ROTATION_E, 10, "y01_sulik" },
+    { DEV_AUTOTEST_ACTION_START_COMBAT, 0, 0, 0, 60, "y02_combat" },
+    { DEV_AUTOTEST_ACTION_PARTY_CONTROL, 2, 0, 0, 1, "y03_turn" },
+    { DEV_AUTOTEST_ACTION_COMMAND, static_cast<int>(GameCommandType::EndTurn), 0, 0, 90, "y04_end_turn" },
+    { DEV_AUTOTEST_ACTION_PARTY_CONTROL, 2, 0, 0, 1, "y05_turn" },
+    { DEV_AUTOTEST_ACTION_COMMAND, static_cast<int>(GameCommandType::EndTurn), 0, 0, 90, "y06_end_turn" },
+    { DEV_AUTOTEST_ACTION_PARTY_CONTROL, 2, 0, 0, 1, "y07_turn" },
+    { DEV_AUTOTEST_ACTION_COMMAND, static_cast<int>(GameCommandType::EndTurn), 0, 0, 90, "y08_end_turn" },
+    { DEV_AUTOTEST_ACTION_PARTY_CONTROL, 2, 0, 0, 1, "y09_turn" },
+};
+
+// gl_partycontrol over a loaded save with [CombatControl] Mode=3: in combat
+// with Sulik, order him to attack the nearest enemy by tapping it (once to
+// outline it, again to order; needs [touch] controls=1).
+static const DevAutotestStep kDevAutotestPartyOrderSteps[] = {
+    { DEV_AUTOTEST_ACTION_NONE, 0, 0, 0, 30, "z00_map" },
+    { DEV_AUTOTEST_ACTION_MOVE_NEAR_CRITTER, 6, 0, 0, 20, "z01_near_critter" },
+    { DEV_AUTOTEST_ACTION_ADD_PARTY_MEMBER, 97, 1, ROTATION_E, 10, "z02_sulik" },
+    { DEV_AUTOTEST_ACTION_START_COMBAT, 0, 0, 0, 60, "z03_combat" },
+    // In the first round only critters already fighting can be picked.
+    { DEV_AUTOTEST_ACTION_COMMAND, static_cast<int>(GameCommandType::EndTurn), 0, 0, 150, "z03b_next_round" },
+    { DEV_AUTOTEST_ACTION_PARTY_ORDER, 0, 0, 0, 1, "z04_menu" },
+    { DEV_AUTOTEST_ACTION_PARTY_ORDER, 1, 0, 0, 20, "z05_picking" },
+    { DEV_AUTOTEST_ACTION_TOUCH_TAP_CRITTER, 0, 1, 0, 30, "z06_tap_enemy" },
+    { DEV_AUTOTEST_ACTION_TOUCH_TAP_CRITTER, 0, 1, 0, 30, "z07_tap_again" },
+    { DEV_AUTOTEST_ACTION_PARTY_ORDER, 2, 0, 0, 1, "z08_ordered" },
+};
+
+// Every object with a pixel on the map can be found under the pointer, at
+// any size of the map's buffer (a 3840x2160 one is wider than the map).
+static const DevAutotestStep kDevAutotestPickableSteps[] = {
+    { DEV_AUTOTEST_ACTION_NONE, 0, 0, 0, 30, "q00_map" },
+    { DEV_AUTOTEST_ACTION_LOG_PICKABLE, 0, 0, 0, 1, "q01_pickable" },
+};
+
+// sfall's AllowDShowSound, SpeedInventoryPCRotation and PlayIdleAnimOnReload
+// over a loaded save.
+static const DevAutotestStep kDevAutotestDeviceSettingsSteps[] = {
+    { DEV_AUTOTEST_ACTION_NONE, 0, 0, 0, 30, "w00_map" },
+    { DEV_AUTOTEST_ACTION_LOG_DEVICE_SETTINGS, 0, 0, 0, 1, "w01_settings" },
+    { DEV_AUTOTEST_ACTION_RELOAD_IDLE, 0, 0, 0, 30, "w02_armor" },
+    { DEV_AUTOTEST_ACTION_RELOAD_IDLE, 1, 0, 0, 30, "w03_reload" },
+    { DEV_AUTOTEST_ACTION_LOG_POSE, 0, 0, 0, 1, "w04_pose" },
+};
+
+// More of sfall's ddraw.ini settings over a loaded save: MotionScannerFlags
+// (a sensor in the pack works on the automap), FemaleDialogMsgs=2 (a female
+// player's movie subtitles from cuts_female\; run with subtitles on).
+static const DevAutotestStep kDevAutotestSfallFixes2Steps[] = {
+    { DEV_AUTOTEST_ACTION_NONE, 0, 0, 0, 60, "y00_start" },
+    { DEV_AUTOTEST_ACTION_LOG_BOX_COLORS, 0, 0, 0, 1, "y00_box_colors" },
+    { DEV_AUTOTEST_ACTION_LOG_SCANNER, 0, 0, 0, 1, "y01_no_sensor" },
+    { DEV_AUTOTEST_ACTION_GIVE_ITEM, 59, 0, 0, 5, "y02_sensor_in_pack" },
+    { DEV_AUTOTEST_ACTION_LOG_SCANNER, 0, 0, 0, 1, "y03_sensor" },
+    { DEV_AUTOTEST_ACTION_SET_STAT, STAT_GENDER, GENDER_FEMALE, 0, 5, "y04_female" },
+    { DEV_AUTOTEST_ACTION_PLAY_MOVIE, MOVIE_ARTIMER1, 0, 0, 30, "y05_movie" },
+};
+
+// sfall's fake perks over a loaded save: RPU's Toaster perk in the
+// character screen's perks list, through a save and load (slot 10:
+// overwritten, so not on a player's install).
+static const DevAutotestStep kDevAutotestFakePerkSteps[] = {
+    { DEV_AUTOTEST_ACTION_NONE, 0, 0, 0, 60, "p00_start" },
+    { DEV_AUTOTEST_ACTION_SET_FAKE_PERK, 1, 154, 0, 1, "p01_toaster", "Toaster" },
+    { DEV_AUTOTEST_ACTION_SET_FAKE_PERK, 2, 154, 0, 1, "p02_second", "Second" },
+    { DEV_AUTOTEST_ACTION_LOG_PERKS_FOLDER, 0, 0, 0, 1, "p03_list" },
+    { DEV_AUTOTEST_ACTION_SAVE_GAME, 9, 0, 0, 10, "p04_save", "PERKTEST" },
+    { DEV_AUTOTEST_ACTION_LOAD_GAME, 9, 0, 0, 60, "p05_load" },
+    { DEV_AUTOTEST_ACTION_LOG_PERKS_FOLDER, 0, 0, 0, 1, "p06_list_loaded" },
+};
+
+// Use a level-one save before recruiting Goris, with Arroyo village already
+// visited (no first-entry movie). The fixture needs fo2tweaks
+// (party_level_match=1: Goris from player level 10, every 3): Goris joins at
+// player level 16, entering a map levels him to stage 3 (sfall's
+// get_npc_level and inc_npc_level).
+static const DevAutotestStep kDevAutotestNpcLevelSteps[] = {
+    { DEV_AUTOTEST_ACTION_NONE, 0, 0, 0, 60, "n00_start" },
+    { DEV_AUTOTEST_ACTION_ADD_EXPERIENCE, 120000, 0, 0, 5, "n01_level16" },
+    { DEV_AUTOTEST_ACTION_ADD_PARTY_MEMBER, 152, 0, 0, 10, "n02_goris" },
+    { DEV_AUTOTEST_ACTION_LOG_CHARACTER, 0, 0, 0, 1, "n03_player" },
+    { DEV_AUTOTEST_ACTION_EXPECT_NPC_LEVEL, 16777368, 0, MAP_INVALID, 1, "n04_before" },
+    { DEV_AUTOTEST_ACTION_MAP_TRANSITION, 0, 20100, 0, 120, "n05_enter_map", "arvillag.map" },
+    { DEV_AUTOTEST_ACTION_EXPECT_NPC_LEVEL, 16777368, 3, MAP_ARROYO_VILLAGE, 1, "n06_after" },
+};
 
 // Camera over a loaded save (`--dev-load-game=<slot>`: the test save in
 // Arroyo on the Mac, the player's on a device): dragging at 1x and zoomed out
@@ -2725,6 +3095,22 @@ static const DevAutotestStep kDevAutotestTouchLogSteps[] = {
     { DEV_AUTOTEST_ACTION_TOUCH_LOG, 1, 0, 1, 1, "k09_dumps", "burst of very short taps", "touches read late" },
 };
 
+// sfall's Hero Appearance in the mobile character screen's Look tab (a new
+// game with RPU's appearance\ files): the tiles, a look taken, the other
+// sex's looks.
+static const DevAutotestStep kDevAutotestLookSteps[] = {
+    { DEV_AUTOTEST_ACTION_NONE, 0, 0, 0, 30, "o00_start" },
+    { DEV_AUTOTEST_ACTION_OPEN_CHARACTER_CREATION, 0, 0, 0, 40, "o01_open" },
+    { DEV_AUTOTEST_ACTION_NONE, 0, 0, 0, 10, "o01b_wait" },
+    { DEV_AUTOTEST_ACTION_MUI_TAP, 0, 0, 0, 30, "o02_look_tab", "character.tab.look" },
+    { DEV_AUTOTEST_ACTION_MUI_TAP, 0, 0, 0, 30, "o03_long_hair", "character.look.1" },
+    { DEV_AUTOTEST_ACTION_LOG_HERO, 0, 0, 0, 1, "o04_log" },
+    { DEV_AUTOTEST_ACTION_MUI_TAP, 0, 0, 0, 30, "o05_indian", "character.look.4" },
+    { DEV_AUTOTEST_ACTION_LOG_HERO, 0, 0, 0, 1, "o06_log" },
+    { DEV_AUTOTEST_ACTION_MUI_TAP, 0, 0, 0, 30, "o07_female", "character.gender" },
+    { DEV_AUTOTEST_ACTION_LOG_HERO, 0, 0, 0, 30, "o08_female_log" },
+};
+
 // Mobile character screen in creation mode (over the new game's dude).
 static const DevAutotestStep kDevAutotestCreationSteps[] = {
     { DEV_AUTOTEST_ACTION_NONE, 0, 0, 0, 30, "n00_start" },
@@ -2894,7 +3280,7 @@ static void devAutotestPrepareSaves()
 
         if (!prepared) {
             devAutotestLog("FAIL: own SAVEGAME not prepared\n");
-            exit(EXIT_FAILURE);
+            devAutotestExit(EXIT_FAILURE);
         }
 
         devAutotestLog("  own SAVEGAME%s\n", gDevAutotestSaves == DevAutotestSaves::Empty ? ", empty" : gDevAutotestSaves == DevAutotestSaves::QuickRing ? " with the test save in slots 1, 11-25"
@@ -3079,6 +3465,9 @@ void devAutotestSetScenario(const char* name)
 #ifndef __ANDROID__
         bottomScreenSetTest(1240, 1080, 2.6f);
 #endif
+    } else if (strcmp(name, "modcompat") == 0) {
+        gDevAutotestSteps = kDevAutotestModCompatSteps;
+        gDevAutotestStepCount = sizeof(kDevAutotestModCompatSteps) / sizeof(kDevAutotestModCompatSteps[0]);
     } else if (strcmp(name, "modsui") == 0) {
         gDevAutotestSteps = kDevAutotestModsUiSteps;
         gDevAutotestStepCount = sizeof(kDevAutotestModsUiSteps) / sizeof(kDevAutotestModsUiSteps[0]);
@@ -3132,12 +3521,54 @@ void devAutotestSetScenario(const char* name)
     } else if (strcmp(name, "perfmap") == 0) {
         gDevAutotestSteps = kDevAutotestPerfMapSteps;
         gDevAutotestStepCount = sizeof(kDevAutotestPerfMapSteps) / sizeof(kDevAutotestPerfMapSteps[0]);
+    } else if (strcmp(name, "hero") == 0) {
+        gDevAutotestSteps = kDevAutotestHeroSteps;
+        gDevAutotestStepCount = sizeof(kDevAutotestHeroSteps) / sizeof(kDevAutotestHeroSteps[0]);
+    } else if (strcmp(name, "pickable") == 0) {
+        gDevAutotestSteps = kDevAutotestPickableSteps;
+        gDevAutotestStepCount = sizeof(kDevAutotestPickableSteps) / sizeof(kDevAutotestPickableSteps[0]);
+    } else if (strcmp(name, "partyorder") == 0) {
+        gDevAutotestSteps = kDevAutotestPartyOrderSteps;
+        gDevAutotestStepCount = sizeof(kDevAutotestPartyOrderSteps) / sizeof(kDevAutotestPartyOrderSteps[0]);
+    } else if (strcmp(name, "partycombat") == 0) {
+        gDevAutotestSteps = kDevAutotestPartyCombatSteps;
+        gDevAutotestStepCount = sizeof(kDevAutotestPartyCombatSteps) / sizeof(kDevAutotestPartyCombatSteps[0]);
+    } else if (strcmp(name, "partycontrol") == 0) {
+        gDevAutotestSteps = kDevAutotestPartyControlSteps;
+        gDevAutotestStepCount = sizeof(kDevAutotestPartyControlSteps) / sizeof(kDevAutotestPartyControlSteps[0]);
+    } else if (strcmp(name, "devicesettings") == 0) {
+        gDevAutotestSteps = kDevAutotestDeviceSettingsSteps;
+        gDevAutotestStepCount = sizeof(kDevAutotestDeviceSettingsSteps) / sizeof(kDevAutotestDeviceSettingsSteps[0]);
+    } else if (strcmp(name, "invmemory") == 0) {
+        gDevAutotestSteps = kDevAutotestInvMemorySteps;
+        gDevAutotestStepCount = sizeof(kDevAutotestInvMemorySteps) / sizeof(kDevAutotestInvMemorySteps[0]);
+    } else if (strcmp(name, "sfallfixes2") == 0) {
+        gDevAutotestSteps = kDevAutotestSfallFixes2Steps;
+        gDevAutotestStepCount = sizeof(kDevAutotestSfallFixes2Steps) / sizeof(kDevAutotestSfallFixes2Steps[0]);
+    } else if (strcmp(name, "sfallfixes") == 0) {
+        gDevAutotestSteps = kDevAutotestSfallFixesSteps;
+        gDevAutotestStepCount = sizeof(kDevAutotestSfallFixesSteps) / sizeof(kDevAutotestSfallFixesSteps[0]);
+    } else if (strcmp(name, "fakeperk") == 0) {
+        gDevAutotestSteps = kDevAutotestFakePerkSteps;
+        gDevAutotestStepCount = sizeof(kDevAutotestFakePerkSteps) / sizeof(kDevAutotestFakePerkSteps[0]);
+    } else if (strcmp(name, "npclevel") == 0) {
+        gDevAutotestSteps = kDevAutotestNpcLevelSteps;
+        gDevAutotestStepCount = sizeof(kDevAutotestNpcLevelSteps) / sizeof(kDevAutotestNpcLevelSteps[0]);
+    } else if (strcmp(name, "hooks") == 0) {
+        gDevAutotestSteps = kDevAutotestHooksSteps;
+        gDevAutotestStepCount = sizeof(kDevAutotestHooksSteps) / sizeof(kDevAutotestHooksSteps[0]);
+    } else if (strcmp(name, "vfs") == 0) {
+        gDevAutotestSteps = kDevAutotestVirtualFilesSteps;
+        gDevAutotestStepCount = sizeof(kDevAutotestVirtualFilesSteps) / sizeof(kDevAutotestVirtualFilesSteps[0]);
     } else if (strcmp(name, "combatspeed") == 0) {
         gDevAutotestSteps = kDevAutotestCombatSpeedSteps;
         gDevAutotestStepCount = sizeof(kDevAutotestCombatSpeedSteps) / sizeof(kDevAutotestCombatSpeedSteps[0]);
     } else if (strcmp(name, "calledshot") == 0) {
         gDevAutotestSteps = kDevAutotestCalledShotSteps;
         gDevAutotestStepCount = sizeof(kDevAutotestCalledShotSteps) / sizeof(kDevAutotestCalledShotSteps[0]);
+    } else if (strcmp(name, "look") == 0) {
+        gDevAutotestSteps = kDevAutotestLookSteps;
+        gDevAutotestStepCount = sizeof(kDevAutotestLookSteps) / sizeof(kDevAutotestLookSteps[0]);
     } else if (strcmp(name, "creation") == 0) {
         gDevAutotestSteps = kDevAutotestCreationSteps;
         gDevAutotestStepCount = sizeof(kDevAutotestCreationSteps) / sizeof(kDevAutotestCreationSteps[0]);
@@ -3567,7 +3998,7 @@ void devAutotestTick()
 
     if (gDevAutotestStep >= gDevAutotestStepCount) {
         devAutotestLog("autotest finished\n");
-        exit(EXIT_SUCCESS);
+        devAutotestExit(EXIT_SUCCESS);
     }
 
     const DevAutotestStep* step = &(gDevAutotestSteps[gDevAutotestStep]);
@@ -3597,6 +4028,26 @@ void devAutotestTick()
             devAutotestLog("  no talk after %d frames\n", waited);
         }
         waited = 0;
+    }
+
+    if (step->action == DEV_AUTOTEST_ACTION_EXPECT_NPC_LEVEL && !gDevAutotestStepStarted) {
+        static int waited = 0;
+        int pid = static_cast<int>(step->a);
+        int level = partyMemberGetLevel(pid, nullptr);
+        Map map = mapGetCurrentMap();
+        bool ready = !mapIsLoading() && !gameMovieIsPlaying()
+            && (step->c == MAP_INVALID || map == static_cast<int>(step->c));
+        if (!ready || level != static_cast<int>(step->b)) {
+            if (++waited < 600) {
+                return;
+            }
+            devAutotestLog("FAIL: npc pid %d stage %d on map %d; expected stage %d on map %d after entry\n",
+                pid, level, static_cast<int>(map), static_cast<int>(step->b), static_cast<int>(step->c));
+            devAutotestExit(EXIT_FAILURE);
+            return;
+        }
+        waited = 0;
+        devAutotestLog("  npc pid %d: level %d on map %d\n", pid, level, static_cast<int>(map));
     }
 
     if (!gDevAutotestStepStarted) {
@@ -3681,7 +4132,7 @@ void devAutotestTick()
             }
             if (!ok) {
                 devAutotestLog("autotest failed: double attack\n");
-                exit(EXIT_FAILURE);
+                devAutotestExit(EXIT_FAILURE);
             }
             break;
         }
@@ -3694,7 +4145,7 @@ void devAutotestTick()
             devAutotestLog("  dude moved by touch from %d to %d\n", gDevAutotestTouchStartTile, gDude != nullptr ? gDude->tile : -1);
             if (gDude == nullptr || gDevAutotestTouchStartTile < 0 || gDude->tile == gDevAutotestTouchStartTile) {
                 devAutotestLog("autotest failed: map touch did not move the player\n");
-                exit(EXIT_FAILURE);
+                devAutotestExit(EXIT_FAILURE);
             }
             break;
         case DEV_AUTOTEST_ACTION_CENTER_DUDE:
@@ -3821,7 +4272,7 @@ void devAutotestTick()
             if (gameDialogGetPartyControlView(&view)) {
                 if (step->a > 0 && (view.weapon == nullptr || view.weapon->pid != static_cast<int>(step->a) || view.armor == nullptr || view.armor->pid != static_cast<int>(step->b) || ammoGetQuantity(view.weapon) != static_cast<int>(step->c))) {
                     devAutotestLog("autotest failed: companion equipment/ammo mismatch\n");
-                    exit(EXIT_FAILURE);
+                    devAutotestExit(EXIT_FAILURE);
                 }
                 devAutotestLog("  party control: weapon pid %d, armor pid %d, hp %d/%d, disposition %d, settings %d %d %d %d %d %d\n",
                     view.weapon != nullptr ? view.weapon->pid : -1,
@@ -3830,7 +4281,7 @@ void devAutotestTick()
                     view.settings[0], view.settings[1], view.settings[2], view.settings[3], view.settings[4], view.settings[5]);
             } else {
                 devAutotestLog("  party control: none\n");
-                if (step->a > 0) exit(EXIT_FAILURE);
+                if (step->a > 0) devAutotestExit(EXIT_FAILURE);
             }
             break;
         }
@@ -4063,7 +4514,7 @@ void devAutotestTick()
             ok = ok && cached == named && width == namedWidth && height == namedHeight;
             devAutotestLog("  menu pictures: named %dx%d, numeric, missing path, cached identity: %s\n", namedWidth, namedHeight, ok ? "PASS" : "FAIL");
             if (!ok) {
-                exit(EXIT_FAILURE);
+                devAutotestExit(EXIT_FAILURE);
             }
             break;
         }
@@ -4074,7 +4525,7 @@ void devAutotestTick()
             bool ok = present == (step->a != 0);
             devAutotestLog("  widget %s %s: %s\n", step->widget, present ? "present" : "absent", ok ? "PASS" : "FAIL");
             if (!ok) {
-                exit(EXIT_FAILURE);
+                devAutotestExit(EXIT_FAILURE);
             }
             break;
         }
@@ -4101,7 +4552,7 @@ void devAutotestTick()
                     && gamepadBindingOverrides(changed) == "rb=pipboy"
                     && gamepadBindings(gamepadBindingOverrides(changed)) == changed;
                 devAutotestLog("  bindings round-trip: %s\n", ok ? "PASS" : "FAIL");
-                if (!ok) exit(EXIT_FAILURE);
+                if (!ok) devAutotestExit(EXIT_FAILURE);
                 settings.touch.bottom_theme = gDevAutotestControlsTheme;
             } else if (fixture == 0) {
                 settings.touch.perf_mode = "balanced";
@@ -4164,7 +4615,7 @@ void devAutotestTick()
                 || (step->b == 2 && (settings.touch.dashboard_layout != 2 || settings.touch.screen_nav != 2 || settings.touch.dialogue_layout != 2 || settings.touch.bottom_theme != 1))
                 || (step->b == 3 && (settings.touch.dashboard_layout != 0 || settings.touch.screen_nav != 0 || settings.touch.dialogue_layout != 1 || settings.touch.bottom_theme != 0))) {
                 devAutotestLog("autotest failed: display dim/preview restoration assertion\n");
-                exit(1);
+                devAutotestExit(1);
             }
             devAutotestLog("  display assertion passed: dim=%d scanlines=%d\n", muiBottomDimmed(), settings.touch.top_scanlines);
             break;
@@ -4293,7 +4744,7 @@ void devAutotestTick()
                 // Capture/readback overhead is included, allow slow headless GPUs.
                 if (ms < target - 2.0 || ms > target + 10.0) {
                     devAutotestLog("autotest failed: pacing %.2f ms, target %.2f ms\n", ms, target);
-                    exit(1);
+                    devAutotestExit(1);
                 }
                 devAutotestLog("  PASS: pacing target %.2f ms, measured %.2f ms\n", target, ms);
             }
@@ -4312,6 +4763,386 @@ void devAutotestTick()
                 soundEffectDelete(sound);
             } else {
                 devAutotestLog("FAIL: sound %s not loaded\n", step->widget);
+            }
+            break;
+        }
+        case DEV_AUTOTEST_ACTION_LOG_ART_FPS: {
+            int index = artListIndex(OBJ_TYPE_CRITTER, step->widget);
+            if (index == -1) {
+                devAutotestLog("FAIL: critter %s not in the list\n", step->widget);
+                break;
+            }
+            FrmId frmId(OBJ_TYPE_CRITTER, index, ANIM_WALK);
+            const char* path = frmId.filePath();
+            int diskFps = -1;
+            XFile* disk = path != nullptr ? xfileOpen(path, "rb") : nullptr;
+            if (disk != nullptr) {
+                unsigned char bytes[2];
+                if (xfileSeek(disk, 4, SEEK_SET) == 0 && xfileRead(bytes, 1, 2, disk) == 2) {
+                    diskFps = (bytes[0] << 8) | bytes[1];
+                }
+                xfileClose(disk);
+            }
+            CacheEntry* handle;
+            Art* art = artLock(frmId, &handle);
+            if (art != nullptr) {
+                devAutotestLog("  art %s: fps %d, frames %d, on disk fps %d\n", path, artGetFramesPerSecond(art), artGetFrameCount(art), diskFps);
+                artUnlock(handle);
+            } else {
+                devAutotestLog("FAIL: art %s not loaded\n", path != nullptr ? path : step->widget);
+            }
+            break;
+        }
+        case DEV_AUTOTEST_ACTION_SET_FAKE_PERK:
+            sfallSetFakePerk(step->widget, static_cast<int>(step->a), static_cast<int>(step->b), "Fixed the slot machines.");
+            break;
+        case DEV_AUTOTEST_ACTION_LOG_SAVE_ALLOWED:
+            devAutotestLog("  save allowed: %d (in combat %d, ap %d)\n", lsgCombatSaveAllowed() ? 1 : 0, isInCombat() ? 1 : 0, gDude->data.critter.combat.ap);
+            break;
+        case DEV_AUTOTEST_ACTION_HERO_SET:
+            if (step->a == 0) {
+                heroAppearanceSetStyle(static_cast<int>(step->b));
+            } else {
+                heroAppearanceSetRace(static_cast<int>(step->b));
+            }
+            break;
+        case DEV_AUTOTEST_ACTION_LOG_HERO: {
+            const FrmId frmId = FrmId(gDude);
+            CacheEntry* handle;
+            Art* art = artLock(frmId, &handle);
+            int frames = art != nullptr ? artGetFrameCount(art) : -1;
+            unsigned int checksum = 0;
+            if (art != nullptr) {
+                unsigned char* data = artGetFrameData(art, 0, ROTATION_NE);
+                int size = artGetWidth(art, 0, ROTATION_NE) * artGetHeight(art, 0, ROTATION_NE);
+                for (int index = 0; data != nullptr && index < size; index++) {
+                    checksum = checksum * 31 + data[index];
+                }
+                artUnlock(handle);
+            }
+            const char* path = frmId.filePath();
+            devAutotestLog("  hero: base %d, race %d style %d, critters %d, entry %d (scripts see %d), file %s, frames %d, pixels %08x, looks %d\n",
+                static_cast<int>(_art_vault_guy_num), heroAppearanceRace(), heroAppearanceStyle(), heroAppearanceCritterCount(), frmId.frameId(),
+                FrmId(heroAppearanceFidDown(gDude->fid)).frameId(), path != nullptr ? path : "-", frames, checksum,
+                static_cast<int>(heroAppearanceLooks().size()));
+            break;
+        }
+        case DEV_AUTOTEST_ACTION_LOG_DEVICE_SETTINGS: {
+            char path[COMPAT_MAX_PATH + 1] = "";
+            bool decodes = false;
+            if (gameSoundFindBackgroundSoundPath(path, "01hub") == 0) {
+                bool isMemoryBacked = false;
+                int handle = audioOpen(path, nullptr, &isMemoryBacked);
+                if (handle != -1) {
+                    decodes = true;
+                    audioClose(handle);
+                }
+            }
+            devAutotestLog("  music 01hub: %s (%s), portrait turn delay %u ms\n",
+                path[0] != '\0' ? path : "none", decodes ? "decodes" : "DOESN'T DECODE", inventoryPcRotationDelay());
+            break;
+        }
+        case DEV_AUTOTEST_ACTION_RELOAD_IDLE: {
+            if (step->a == 0) {
+                Object* armor = nullptr;
+                if (objectCreateWithProtoId(&armor, ProtoId(74)) == 0 && itemAdd(gDude, armor, 1) == 0) {
+                    _obj_disconnect(armor, nullptr);
+                    // As the inventory screen: the look changes in an animation.
+                    reg_anim_begin(ANIMATION_REQUEST_RESERVED);
+                    inventoryEquipFunc(gDude, armor, HAND_RIGHT, false);
+                    reg_anim_end();
+                }
+                break;
+            }
+            Object* gun = nullptr;
+            Object* ammo = nullptr;
+            if (objectCreateWithProtoId(&gun, ProtoId(8)) == 0 && itemAdd(gDude, gun, 1) == 0) {
+                _obj_disconnect(gun, nullptr);
+            }
+            if (objectCreateWithProtoId(&ammo, ProtoId(29)) == 0 && itemAdd(gDude, ammo, 1) == 0) {
+                _obj_disconnect(ammo, nullptr);
+            }
+            if (gun == nullptr || ammo == nullptr) {
+                devAutotestLog("  reload: FAIL couldn't make the pistol and ammo\n");
+                break;
+            }
+            ammoSetQuantity(gun, 0);
+            int equipped = inventoryEquipFunc(gDude, gun, interfaceGetCurrentHand(), false);
+            interfaceUpdateItems(false, INTERFACE_ITEM_ACTION_DEFAULT, INTERFACE_ITEM_ACTION_DEFAULT);
+            // The bar's action button, turned to reload (or the button
+            // would start an attack).
+            bool onReload = false;
+            for (int turn = 0; turn < 6 && !onReload; turn++) {
+                InterfaceItemAction actions[2];
+                interfaceGetItemActions(&actions[HAND_LEFT], &actions[HAND_RIGHT]);
+                onReload = actions[interfaceGetCurrentHand()] == INTERFACE_ITEM_ACTION_RELOAD;
+                if (!onReload) {
+                    interfaceCycleItemAction();
+                }
+            }
+            if (!onReload) {
+                Object* active = nullptr;
+                interfaceGetActiveItem(&active);
+                InterfaceItemAction actions[2];
+                interfaceGetItemActions(&actions[HAND_LEFT], &actions[HAND_RIGHT]);
+                devAutotestLog("  reload: FAIL the pistol has no reload action (dude fid 0x%08x, equip %d, hand %d, bar item pid %d, actions %d/%d, ammo %d/%d)\n",
+                    gDude->fid, equipped, interfaceGetCurrentHand(), active != nullptr ? active->pid : -1, actions[0], actions[1], ammoGetQuantity(gun), ammoGetCapacity(gun));
+                break;
+            }
+            // In the firing pose, so a stand animation shows.
+            objectSetFrmId(gDude, FrmId(gDude, ANIM_FIRE_SINGLE, weaponGetAnimationCode(gun), gDude->rotation + 1), nullptr);
+            int poseBefore = FrmId(gDude).animationType();
+            _intface_use_item();
+            devAutotestLog("  reload: ammo %d, pose %d, player animating %d\n", ammoGetQuantity(gun), poseBefore, animationIsBusy(gDude));
+            break;
+        }
+        case DEV_AUTOTEST_ACTION_PARTY_ORDER: {
+            Object* member = gDevAutotestPartyMember;
+            if (member == nullptr) {
+                devAutotestLog("  party order: FAIL no party member\n");
+                break;
+            }
+            if (step->a == 0) {
+                GameMouseActionMenuItem items[GAME_MOUSE_ACTION_MENU_ITEM_COUNT - 1];
+                int count = gameMouseBuildActionMenuItems(member, items);
+                bool hasOrder = false;
+                for (int index = 0; index < count; index++) {
+                    hasOrder = hasOrder || items[index] == GAME_MOUSE_ACTION_MENU_ITEM_ORDER_ATTACK;
+                }
+                devAutotestLog("  party order: on %d, in combat %d, member's menu has the order %d\n",
+                    partyOrderAttackIsEnabled(), isInCombat(), hasOrder);
+            } else if (step->a == 1) {
+                // The picker loops inside, the next steps run from there.
+                gDevAutotestPendingCapture = step->name;
+                gDevAutotestStep++;
+                gDevAutotestStepStarted = false;
+                devAutotestLog("  party order: picking a target for pid 0x%08x\n", member->pid);
+                gameMouseExecuteActionMenuItem(member, GAME_MOUSE_ACTION_MENU_ITEM_ORDER_ATTACK);
+                devAutotestLog("  party order: picker closed, picking %d\n", partyOrderAttackIsPicking());
+                return;
+            } else {
+                Object* target = partyOrderAttackTargetOf(member);
+                Object* hitBefore = member->data.critter.combat.whoHitMe;
+                partyOrderAttackBeforeAiTarget(member);
+                devAutotestLog("  party order: target pid 0x%08x at tile %d, AI target is it %d (before %d), outline 0x%x\n",
+                    target != nullptr ? target->pid : 0, target != nullptr ? target->tile : -1,
+                    target != nullptr && member->data.critter.combat.whoHitMe == target, target != nullptr && hitBefore == target,
+                    target != nullptr ? static_cast<unsigned int>(target->outline) : 0u);
+                member->data.critter.combat.whoHitMe = hitBefore;
+            }
+            break;
+        }
+        case DEV_AUTOTEST_ACTION_ASSERT_PARTY_LIFECYCLE:
+            devAutotestAssertPartyLifecycle();
+            break;
+        case DEV_AUTOTEST_ACTION_PARTY_CONTROL: {
+            if (step->a == 0) {
+                if (gDevAutotestPartyMember == nullptr) {
+                    devAutotestLog("  party control: FAIL no party member\n");
+                    break;
+                }
+                partyControlSwitchToCritter(gDevAutotestPartyMember);
+                // As op_give_exp_points: held for the player until he is back.
+                if (!partyControlHoldExperience(100)) {
+                    pcAddExperience(100);
+                }
+            } else if (step->a == 1) {
+                partyControlSwitchToCritter(partyControlRealDude());
+            }
+            Skill tags[NUM_TAGGED_SKILLS];
+            skillsGetTagged(tags, NUM_TAGGED_SKILLS);
+            Trait trait1;
+            Trait trait2;
+            traitsGetSelected(&trait1, &trait2);
+            int perkRanks = 0;
+            for (int perk = 0; perk < PERK_COUNT; perk++) {
+                perkRanks += perkGetRank(gDude, static_cast<Perk>(perk));
+            }
+            int realPerkRanks = 0;
+            for (int perk = 0; perk < PERK_COUNT; perk++) {
+                realPerkRanks += partyControlPerkRank(partyControlRealDude(), static_cast<Perk>(perk));
+            }
+            devAutotestLog("  party control: %s, dude pid 0x%08x (player pid 0x%08x), name %s, player shown as %s, level %d, xp %d, traits %d/%d, tags %d/%d/%d/%d, perk ranks %d (player's %d), inventory of 0x%08x, turn obj is dude %d, hand %d\n",
+                partyControlIsNpcControlled() ? "npc" : "player", gDude->pid, partyControlRealDude()->pid, critterGetName(gDude),
+                protoGetName(ProtoId(CritterProtoTypeId::Dude)), pcGetStat(PC_STAT_LEVEL), pcGetStat(PC_STAT_EXPERIENCE),
+                trait1, trait2, tags[0], tags[1], tags[2], tags[3], perkRanks, realPerkRanks, inventoryGetDude()->pid,
+                _combat_whose_turn() == gDude, interfaceGetCurrentHand());
+            devAutotestLog("    in combat %d, whose turn pid 0x%08x\n", isInCombat(),
+                _combat_whose_turn() != nullptr ? _combat_whose_turn()->pid : 0);
+            break;
+        }
+        case DEV_AUTOTEST_ACTION_LOG_PICKABLE: {
+            int objects = 0;
+            int found = 0;
+            int critters = 0;
+            int crittersFound = 0;
+            std::vector<Object*> list;
+            for (Object* object = objectFindFirstAtElevation(gElevation); object != nullptr; object = objectFindNextAtElevation()) {
+                list.push_back(object);
+            }
+            for (Object* object : list) {
+                if ((object->flags & OBJECT_HIDDEN) != 0 || object->tile == -1) {
+                    continue;
+                }
+                Rect rect;
+                objectGetRect(object, &rect);
+                // The lowest pixel of its art inside the buffer: the scan
+                // reaches 120 pixels below the pointer, as the original game.
+                bool hasPixel = false;
+                int pixelX = 0;
+                int pixelY = 0;
+                for (int y = std::min(rect.bottom, worldViewGetHeight() - 1); y >= rect.top && y >= 0 && !hasPixel; y--) {
+                    for (int x = std::max(rect.left, 0); x <= rect.right && x < worldViewGetWidth() && !hasPixel; x++) {
+                        if (_obj_intersects_with(object, x, y) != OBJECT_NONE) {
+                            hasPixel = true;
+                            pixelX = x;
+                            pixelY = y;
+                        }
+                    }
+                }
+                if (!hasPixel) {
+                    continue;
+                }
+                bool isCritter = FrmId(object).objectType() == OBJ_TYPE_CRITTER;
+                ObjectWithFlags* entries;
+                int count = _obj_create_intersect_list(pixelX, pixelY, gElevation, OBJ_TYPE_INVALID, &entries);
+                bool listed = false;
+                for (int index = 0; index < count; index++) {
+                    listed = listed || entries[index].object == object;
+                }
+                if (count != 0) {
+                    _obj_delete_intersect_list(&entries);
+                }
+                objects++;
+                found += listed ? 1 : 0;
+                critters += isCritter ? 1 : 0;
+                crittersFound += isCritter && listed ? 1 : 0;
+            }
+            devAutotestLog("  pickable: %d of %d objects with a pixel on the %dx%d map buffer, %d of %d critters%s\n", found, objects,
+                worldViewGetWidth(), worldViewGetHeight(), crittersFound, critters, found == objects ? "" : " FAIL");
+            break;
+        }
+        case DEV_AUTOTEST_ACTION_LOG_POSE: {
+            devAutotestLog("  player pose %d (stand %d, fire single %d)\n", FrmId(gDude).animationType(), ANIM_STAND, ANIM_FIRE_SINGLE);
+            break;
+        }
+        case DEV_AUTOTEST_ACTION_LOG_INVENTORY_MEMORY: {
+            // read_int as Inventory Filter does.
+            int depth = 0;
+            int targetDepth = 0;
+            int fid = 0;
+            int rotation = 0;
+            bool ok = sfallMemoryRead(0x8158, 0x59E96C, &depth)
+                && sfallMemoryRead(0x8158, 0x59E948, &targetDepth)
+                && sfallMemoryRead(0x8158, 0x59E95C, &fid)
+                && sfallMemoryRead(0x8158, 0x5190F8, &rotation);
+            devAutotestLog("  inventory memory: %s, bags %d / %d, portrait fid 0x%08x, rotation %d\n",
+                ok ? "ok" : "UNSUPPORTED", depth, targetDepth, fid, rotation);
+            break;
+        }
+        case DEV_AUTOTEST_ACTION_INVENTORY_MEMORY_SWAP: {
+            // Inventory Filter's party member switch: the new member's
+            // standing art into i_fid, curr_rot 2, display_body(-1, loot).
+            int result = 0;
+            // 2: the loot window (inventory.cc's INVENTORY_WINDOW_TYPE_LOOT).
+            const int args[2] = { -1, 2 };
+            if (gDevAutotestCorpse != nullptr) {
+                bool ok = sfallMemoryWrite(0x81D1, 0x59E95C, gDevAutotestCorpse->fid & 0xFF00FFFF)
+                    && sfallMemoryWrite(0x81D1, 0x5190F8, 2)
+                    && sfallMemoryCall(0x81D4, 0x470650, args, &result);
+                devAutotestLog("  inventory memory swap: %s, wrote fid 0x%08x\n", ok ? "ok" : "UNSUPPORTED",
+                    gDevAutotestCorpse->fid & 0xFF00FFFF);
+            }
+            break;
+        }
+        case DEV_AUTOTEST_ACTION_LOG_BOX_COLORS:
+            devAutotestLog("  box colors: %d %d %d %d %d %d\n", interfaceTagGetColor(5), interfaceTagGetColor(6), interfaceTagGetColor(7),
+                interfaceTagGetColor(8), interfaceTagGetColor(9), interfaceTagGetColor(10));
+            break;
+        case DEV_AUTOTEST_ACTION_LOG_SCANNER: {
+            const char* failure = automapActivateScanner();
+            Object* sensor = objectGetCarriedObjectByProtoId(gDude, ItemProtoTypeId::MotionSensor);
+            devAutotestLog("  scanner: %s, charges %d\n", failure != nullptr ? failure : "on", sensor != nullptr ? miscItemGetCharges(sensor) : -1);
+            break;
+        }
+        case DEV_AUTOTEST_ACTION_LOG_GVAR:
+            devAutotestLog("  gvar %d: %d\n", static_cast<int>(step->a), gameGetGlobalVar(static_cast<GameGlobalVar>(static_cast<int>(step->a))));
+            break;
+        case DEV_AUTOTEST_ACTION_LOG_PERKS_FOLDER:
+            for (const CharacterEditorFolderEntry& entry : characterEditorGetFolder(CharacterEditorFolder::Perks)) {
+                devAutotestLog("  perks list: %s%s rank %d, card %s: %s\n", entry.heading ? "[heading] " : "", entry.text.c_str(), entry.rank,
+                    entry.card.title.c_str(), entry.card.description.c_str());
+            }
+            break;
+        case DEV_AUTOTEST_ACTION_EXPECT_NPC_LEVEL:
+            break;
+        case DEV_AUTOTEST_ACTION_HOOK_PROBE: {
+            static Object* probeTarget = nullptr;
+            switch (static_cast<int>(step->a)) {
+            case 0:
+                lightSetAmbientIntensity(LIGHT_INTENSITY_MIN, false);
+                devAutotestLog("  ambient light %d (least %d)\n", lightGetAmbientIntensity(), LIGHT_INTENSITY_MIN);
+                break;
+            case 1:
+                devAutotestLog("  GVAR_GIGALO set to 1: hook gives %d\n", scriptHooks_SetGlobalVar(GVAR_GIGALO, 1));
+                break;
+            case 2:
+            case 3: {
+                // The grenade's targeting mode (fo2tweaks checks it).
+                gameMouseSetMode(GAME_MOUSE_MODE_CROSSHAIR);
+                probeTarget = scriptHooks_TargetObject(step->a == 3, false, nullptr);
+                devAutotestLog("  target %s: pid 0x%X, tile %d\n", step->a == 3 ? "clicked" : "pointed",
+                    probeTarget != nullptr ? probeTarget->pid : 0, probeTarget != nullptr ? probeTarget->tile : -1);
+                break;
+            }
+            case 4: {
+                Attack attack;
+                attackInit(&attack, gDude, nullptr, HIT_MODE_RIGHT_WEAPON_PRIMARY, HIT_LOCATION_TORSO);
+                attack.weapon = critterGetItem2(gDude);
+                attack.tile = probeTarget != nullptr ? probeTarget->tile : gDude->tile;
+                _compute_explosion_on_extras(&attack, false, true, true);
+                devAutotestLog("  blast at tile %d: %d hit\n", attack.tile, attack.extrasLength);
+                break;
+            }
+            }
+            break;
+        }
+        case DEV_AUTOTEST_ACTION_VFS_KEEP: {
+            int id = sfallFileSystemCreate(step->widget, 4);
+            sfallVfsWriteInt(id, static_cast<int>(step->a));
+            sfallVfsResize(id, -1);
+            id = sfallFileSystemCopy("test\\alias.lst", "art\\critters\\critters.lst");
+            if (id == -1 || sfallVfsSize(id) == 0) {
+                devAutotestLog("FAIL: could not copy critters.lst\n");
+                devAutotestExit(EXIT_FAILURE);
+                break;
+            }
+            // Make the saved copy distinguishable from the original asset.
+            int byte = sfallVfsReadByte(id);
+            sfallVfsSeek(id, 0);
+            sfallVfsWriteByte(id, byte ^ 0xFF);
+            sfallVfsResize(id, -1);
+            break;
+        }
+        case DEV_AUTOTEST_ACTION_VFS_CHECK: {
+            int id = sfallFileSystemFind(step->widget);
+            int value = 0;
+            if (id != -1) {
+                sfallVfsSeek(id, 0);
+                value = sfallVfsReadInt(id);
+            }
+            bool ok = id != -1 && value == static_cast<int>(step->a);
+            devAutotestLog("%s: virtual file %s holds %d\n", ok ? "  ok" : "FAIL", step->widget, value);
+            File* original = fileOpen("art\\critters\\critters.lst", "rb");
+            File* alias = fileOpen("test\\alias.lst", "rb");
+            int sourceByte = original != nullptr ? fileReadChar(original) : -1;
+            int aliasByte = alias != nullptr ? fileReadChar(alias) : -1;
+            if (original != nullptr) fileClose(original);
+            if (alias != nullptr) fileClose(alias);
+            int expected = sfallFileSystemOverride() ? (sourceByte ^ 0xFF) : sourceByte;
+            devAutotestLog("  alias byte %d, expected %d with override %d\n", aliasByte, expected, sfallFileSystemOverride());
+            if (!ok || sourceByte < 0 || aliasByte != expected) {
+                devAutotestExit(EXIT_FAILURE);
             }
             break;
         }
@@ -4371,7 +5202,7 @@ void devAutotestTick()
             devAutotestLog("  movie frame: active %d, %dx%d\n", playing ? 1 : 0, width, height);
             if (!playing) {
                 devAutotestLog("autotest failed: expected a decoded movie frame\n");
-                exit(EXIT_FAILURE);
+                devAutotestExit(EXIT_FAILURE);
             }
             break;
         }
@@ -4464,7 +5295,7 @@ void devAutotestTick()
             if (step->b == 2) {
                 if (gDude->tile != gDevAutotestTouchStartTile) {
                     devAutotestLog("autotest failed: wall tap moved dude (from %d to %d)\n", gDevAutotestTouchStartTile, gDude->tile);
-                    exit(EXIT_FAILURE);
+                    devAutotestExit(EXIT_FAILURE);
                 }
                 devAutotestLog("  wall tap ignored: ok\n");
                 break;
@@ -4494,7 +5325,7 @@ void devAutotestTick()
             float x, y;
             if (target < 0 || !(step->c == 1 ? muiAutomapTileCenter(target, &x, &y) : touchHudGetMapTileCenter(target, &x, &y))) {
                 devAutotestLog("autotest failed: map target unavailable\n");
-                exit(EXIT_FAILURE);
+                devAutotestExit(EXIT_FAILURE);
             }
             int width, height;
             bottomScreenGetSize(&width, &height);
@@ -4686,7 +5517,7 @@ void devAutotestTick()
                 ok = ok && info.level == static_cast<int>(step->c) && lsgMobileReadPreview(slot, pixels.data(), pixels.size());
             }
             devAutotestLog("  slot=%d state=%d level=%d thumbnail: %s\n", slot + 1, static_cast<int>(info.state), info.level, ok ? "PASS" : "FAIL");
-            if (!ok) exit(EXIT_FAILURE);
+            if (!ok) devAutotestExit(EXIT_FAILURE);
             break;
         }
         case DEV_AUTOTEST_ACTION_CHECK_LOOT: {
@@ -4701,7 +5532,7 @@ void devAutotestTick()
             }
             bool ok = active && quantity == static_cast<int>(step->b);
             devAutotestLog("  loot pid=%d quantity=%d expected=%d: %s\n", static_cast<int>(step->a), quantity, static_cast<int>(step->b), ok ? "PASS" : "FAIL");
-            if (!ok) exit(EXIT_FAILURE);
+            if (!ok) devAutotestExit(EXIT_FAILURE);
             break;
         }
         case DEV_AUTOTEST_ACTION_SUSPEND: {
@@ -4709,7 +5540,7 @@ void devAutotestTick()
             settings.enhancements.auto_quicksave_on_suspend = step->c == 0;
             GameMode::Flags mode = step->b == 1 ? GameMode::kDialog : step->b == 2 ? GameMode::kBarter
                                                                                    : GameMode::kNone;
-            if (step->b == 5 && lsgSaveGameToSlot(lsgGetTotalSlotCount() - 1, "Automatic suspend") != 0) exit(EXIT_FAILURE);
+            if (step->b == 5 && lsgSaveGameToSlot(lsgGetTotalSlotCount() - 1, "Automatic suspend") != 0) devAutotestExit(EXIT_FAILURE);
             lsgMobileRefreshSlots();
             MobileSaveSlotInfo before, after;
             int slot = lsgGetTotalSlotCount() - 1;
@@ -4722,7 +5553,7 @@ void devAutotestTick()
                     _combat_anim_begin();
                     if (combatSaveIsSafe()) {
                         devAutotestLog("FAIL: combat animation accepted\n");
-                        exit(EXIT_FAILURE);
+                        devAutotestExit(EXIT_FAILURE);
                     }
                 }
                 SDL_Event event = {};
@@ -4734,7 +5565,7 @@ void devAutotestTick()
                 _process_bk();
                 if (time != gameTimeGetTime()) {
                     devAutotestLog("FAIL: suspended game advanced\n");
-                    exit(EXIT_FAILURE);
+                    devAutotestExit(EXIT_FAILURE);
                 }
                 if (step->b == 3) {
                     _combat_anim_finished();
@@ -4760,19 +5591,19 @@ void devAutotestTick()
             }
             devAutotestLog("  suspend mode=%d disabled=%d wrote=%d expected=%d: %s\n", static_cast<int>(step->b), static_cast<int>(step->c), wrote, step->a != 0, ok ? "PASS" : "FAIL");
             settings.enhancements.auto_quicksave_on_suspend = enabled;
-            if (!ok) exit(EXIT_FAILURE);
+            if (!ok) devAutotestExit(EXIT_FAILURE);
             break;
         }
         case DEV_AUTOTEST_ACTION_QUICK_SAVE:
             if (lsgSaveGame(LOAD_SAVE_MODE_QUICK) != 1) {
                 devAutotestLog("FAIL: quick save\n");
-                exit(EXIT_FAILURE);
+                devAutotestExit(EXIT_FAILURE);
             }
             break;
         case DEV_AUTOTEST_ACTION_QUICK_LOAD:
             if (lsgLoadGame(LOAD_SAVE_MODE_QUICK) != 1) {
                 devAutotestLog("FAIL: quick load\n");
-                exit(EXIT_FAILURE);
+                devAutotestExit(EXIT_FAILURE);
             }
             break;
         case DEV_AUTOTEST_ACTION_CHECK_SAVE_SESSION: {
@@ -4781,7 +5612,7 @@ void devAutotestTick()
             bool ok = actual == static_cast<int>(step->a)
                 && (step->widget == nullptr || strcmp(name, step->widget) == 0);
             devAutotestLog("  session target=%d expected=%d name=%s: %s\n", actual, static_cast<int>(step->a), name, ok ? "PASS" : "FAIL");
-            if (!ok) exit(EXIT_FAILURE);
+            if (!ok) devAutotestExit(EXIT_FAILURE);
             break;
         }
         case DEV_AUTOTEST_ACTION_SAVE_GAME: {
@@ -4806,7 +5637,8 @@ void devAutotestTick()
             break;
         }
         case DEV_AUTOTEST_ACTION_KILL_CRITTER:
-            gDevAutotestCorpse = devAutotestFindNearestCritter();
+            // a 1: one whose body can be looted.
+            gDevAutotestCorpse = devAutotestFindNearestCritter(step->a == 1);
             if (gDevAutotestCorpse != nullptr) {
                 critterKill(gDevAutotestCorpse, ANIM_INVALID, true);
                 devAutotestLog("  killed critter at tile %d\n", gDevAutotestCorpse->tile);
@@ -4952,7 +5784,7 @@ void devAutotestTick()
             wmGetInterfaceState(&offsetX, &offsetY, &partyX, &partyY, &isWalking, &viewRect);
             if (step->a == 1 && !isWalking) {
                 devAutotestLog("autotest failed: world map tap did not start travel\n");
-                exit(EXIT_FAILURE);
+                devAutotestExit(EXIT_FAILURE);
             }
             devAutotestLog("  world map offset (%d, %d), party (%d, %d), walking %d\n", offsetX, offsetY, partyX, partyY, isWalking ? 1 : 0);
             break;
@@ -5227,7 +6059,7 @@ void devAutotestTick()
             devAutotestLog("  file %s %s: %s\n", step->widget != nullptr ? step->widget : "?", stream != nullptr ? "read" : "MISSING", ok ? "PASS" : "FAIL");
             if (!ok) {
                 devAutotestLog("    expected: [%s]\n    actual:   [%s]\n", step->target != nullptr ? step->target : "", actual.c_str());
-                exit(EXIT_FAILURE);
+                devAutotestExit(EXIT_FAILURE);
             }
             break;
         }
@@ -5239,7 +6071,7 @@ void devAutotestTick()
             bool ok = asked == (step->a != 0);
             devAutotestLog("  mods restart %s: %s\n", asked ? "requested" : "not requested", ok ? "PASS" : "FAIL");
             if (!ok) {
-                exit(EXIT_FAILURE);
+                devAutotestExit(EXIT_FAILURE);
             }
             break;
         }
@@ -5269,7 +6101,7 @@ void devAutotestTick()
                 || !gameMouseIsMapInputEnabled()
                 || !worldViewIsWorldAt(screenGetWidth() / 2, screenGetVisibleHeight() / 2)) {
                 devAutotestLog("autotest failed: loaded world palette or map touch input is unavailable\n");
-                exit(EXIT_FAILURE);
+                devAutotestExit(EXIT_FAILURE);
             }
             break;
         }
@@ -5466,11 +6298,15 @@ static void devAutotestCheckDudeRoundTrip()
 
 static void devAutotestLog(const char* format, ...)
 {
+    // A run's first line starts the file: on a device the shell can't delete
+    // the app's files, so a log appended to would hold every earlier run.
+    static bool started = false;
     std::string path = gDevAutotestOutputPath + "/log.txt";
-    FILE* stream = fopen(path.c_str(), "a");
+    FILE* stream = fopen(path.c_str(), started ? "a" : "w");
     if (stream == nullptr) {
         return;
     }
+    started = true;
 
     va_list args;
     va_start(args, format);

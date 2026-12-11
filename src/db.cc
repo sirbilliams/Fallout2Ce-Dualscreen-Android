@@ -1,4 +1,5 @@
 #include "db.h"
+#include "hero_appearance.h"
 
 #include <assert.h>
 #include <stdlib.h>
@@ -69,8 +70,6 @@ static void fileReadProgressReport()
     gFileReadProgressReporting = false;
 }
 
-static File* fileOpenImpl(const char* filename, const char* mode, bool useAliases);
-
 // Opens file database.
 //
 // Returns -1 if [filePath1] was specified, but could not be opened by the
@@ -108,12 +107,12 @@ void dbCloseAll()
 // TODO: sizePtr should be long*.
 //
 // 0x4C5D68 db_dir_entry
-int dbGetFileSize(const char* filePath, int* sizePtr)
+int dbGetFileSize(const char* filePath, int* sizePtr, FileLookup lookup)
 {
     assert(filePath); // "filename", "db.c", 108
     assert(sizePtr); // "de", "db.c", 109
 
-    File* stream = fileOpen(filePath, "rb");
+    File* stream = fileOpen(filePath, "rb", lookup);
     if (stream == nullptr) {
         return -1;
     }
@@ -173,12 +172,7 @@ int fileClose(File* stream)
 }
 
 // 0x4C5EC8 db_fopen
-File* fileOpen(const char* filename, const char* mode)
-{
-    return fileOpenImpl(filename, mode, true);
-}
-
-static File* fileOpenImpl(const char* filename, const char* mode, bool useAliases)
+File* fileOpen(const char* filename, const char* mode, FileLookup lookup)
 {
     bool readOnly = mode != nullptr
         && strchr(mode, 'r') != nullptr
@@ -186,10 +180,22 @@ static File* fileOpenImpl(const char* filename, const char* mode, bool useAliase
         && strchr(mode, 'a') == nullptr
         && strchr(mode, '+') == nullptr;
 
-    if (useAliases && readOnly) {
+    if (lookup == FileLookup::All && readOnly) {
+        // sfall's virtual files, with ddraw.ini UseFileSystemOverride.
+        std::shared_ptr<std::vector<unsigned char>> data = sfallFileSystemOpen(filename);
+        if (data != nullptr) {
+            return xfileOpenMemory(data);
+        }
+
+        // SFALL: Hero Appearance - the player's look first.
+        File* heroStream = heroAppearanceOpen(filename, mode);
+        if (heroStream != nullptr) {
+            return heroStream;
+        }
+
         char resolvedPath[COMPAT_MAX_PATH];
         if (sfallFileSystemResolveAlias(filename, resolvedPath, sizeof(resolvedPath))) {
-            File* stream = fileOpenImpl(resolvedPath, mode, false);
+            File* stream = xfileOpen(resolvedPath, mode);
             if (stream != nullptr) {
                 return stream;
             }

@@ -1,6 +1,8 @@
 #include "dfile.h"
 
+#include <SDL_endian.h>
 #include <assert.h>
+#include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -86,6 +88,11 @@ DBase* dbaseOpen(const char* filePath, int* errorFlags)
         dbase->format = DBaseFormat::ZIP;
         dbase->dataOffset = 0;
         dbase->path = compat_strdup(filePath);
+        if (dbase->path == nullptr) {
+            dbaseClose(dbase);
+            fclose(stream);
+            return nullptr;
+        }
 
         int zipErrorFlags = 0;
         if (!dbaseParseZip(dbase, stream, zipErrorFlags)
@@ -104,90 +111,93 @@ DBase* dbaseOpen(const char* filePath, int* errorFlags)
 
     dbase->format = DBaseFormat::DAT;
 
-    // DAT format: parse footer.
-    // Reposition stream to read footer, which contains two 32-bit ints.
-    int fileSize = getFileSize(stream);
-    if (fseek(stream, fileSize - sizeof(int) * 2, SEEK_SET) != 0) {
+    constexpr long kFooterSize = 8;
+    constexpr long kEntryFieldsSize = 17;
+    constexpr unsigned int kMaxEntries = 262144;
+    constexpr long kMaxTableSize = 64 * 1024 * 1024;
+    long fileSize = getFileSize(stream);
+    uint32_t footer[2];
+    uint32_t count;
+    long tableStart;
+    long tableEnd;
+    long archiveStart;
+
+    if (fileSize < kFooterSize + 4 || fileSize > INT_MAX
+        || fseek(stream, fileSize - kFooterSize, SEEK_SET) != 0
+        || fread(footer, sizeof(footer), 1, stream) != 1) {
+        goto err;
+    }
+    tableEnd = fileSize - kFooterSize;
+    footer[0] = SDL_SwapLE32(footer[0]);
+    footer[1] = SDL_SwapLE32(footer[1]);
+    if (footer[0] < 4 || footer[0] > kMaxTableSize || footer[0] > tableEnd
+        || footer[1] > fileSize || footer[1] < footer[0] + kFooterSize) {
+        goto err;
+    }
+    tableStart = tableEnd - footer[0];
+    archiveStart = fileSize - footer[1];
+    if (fseek(stream, tableStart, SEEK_SET) != 0
+        || fread(&count, sizeof(count), 1, stream) != 1) {
+        goto err;
+    }
+    count = SDL_SwapLE32(count);
+    if (count > kMaxEntries || count > (footer[0] - 4) / (kEntryFieldsSize + 1)) {
         goto err;
     }
 
-    // Read the size of entries table.
-    int entriesDataSize;
-    if (fread(&entriesDataSize, sizeof(entriesDataSize), 1, stream) != 1) {
-        goto err;
-    }
-
-    // Read the size of entire dbase content.
-    //
-    // NOTE: It appears that this approach allows existence of arbitrary data in
-    // the beginning of the .DAT file.
-    int dbaseDataSize;
-    if (fread(&dbaseDataSize, sizeof(dbaseDataSize), 1, stream) != 1) {
-        goto err;
-    }
-
-    // Reposition stream to the beginning of the entries table.
-    if (fseek(stream, fileSize - entriesDataSize - sizeof(int) * 2, SEEK_SET) != 0) {
-        goto err;
-    }
-
-    if (fread(&(dbase->entriesLength), sizeof(dbase->entriesLength), 1, stream) != 1) {
-        goto err;
-    }
-
-    dbase->entries = (DBaseEntry*)malloc(sizeof(*dbase->entries) * dbase->entriesLength);
-    if (dbase->entries == nullptr) {
-        goto err;
-    }
-
-    memset(dbase->entries, 0, sizeof(*dbase->entries) * dbase->entriesLength);
-
-    // Read entries one by one, stopping on any error.
-    int entryIndex;
-    for (entryIndex = 0; entryIndex < dbase->entriesLength; entryIndex++) {
-        DBaseEntry* entry = &(dbase->entries[entryIndex]);
-
-        int pathLength;
-        if (fread(&pathLength, sizeof(pathLength), 1, stream) != 1) {
-            break;
-        }
-
-        entry->path = (char*)malloc(pathLength + 1);
-        if (entry->path == nullptr) {
-            break;
-        }
-
-        if (fread(entry->path, pathLength, 1, stream) != 1) {
-            break;
-        }
-
-        entry->path[pathLength] = '\0';
-
-        if (fread(&(entry->compressed), sizeof(entry->compressed), 1, stream) != 1) {
-            break;
-        }
-
-        if (fread(&(entry->uncompressedSize), sizeof(entry->uncompressedSize), 1, stream) != 1) {
-            break;
-        }
-
-        if (fread(&(entry->dataSize), sizeof(entry->dataSize), 1, stream) != 1) {
-            break;
-        }
-
-        if (fread(&(entry->dataOffset), sizeof(entry->dataOffset), 1, stream) != 1) {
-            break;
+    if (count != 0) {
+        dbase->entries = static_cast<DBaseEntry*>(calloc(count, sizeof(DBaseEntry)));
+        if (dbase->entries == nullptr) {
+            goto err;
         }
     }
+    dbase->entriesLength = count;
 
-    if (entryIndex < dbase->entriesLength) {
-        // We haven't reached the end, which means there was an error while
-        // reading entries.
+    for (unsigned int index = 0; index < count; index++) {
+        DBaseEntry& entry = dbase->entries[index];
+        long pos = ftell(stream);
+        uint32_t pathLength;
+        if (pos < 0 || tableEnd - pos < kEntryFieldsSize
+            || fread(&pathLength, sizeof(pathLength), 1, stream) != 1) {
+            goto err;
+        }
+        pathLength = SDL_SwapLE32(pathLength);
+        if (pathLength == 0 || pathLength >= COMPAT_MAX_PATH || pathLength > tableEnd - pos - kEntryFieldsSize) {
+            goto err;
+        }
+
+        entry.path = static_cast<char*>(malloc(pathLength + 1));
+        uint32_t fields[3];
+        if (entry.path == nullptr || fread(entry.path, pathLength, 1, stream) != 1
+            || memchr(entry.path, '\0', pathLength) != nullptr
+            || fread(&entry.compressed, 1, 1, stream) != 1
+            || fread(fields, sizeof(fields), 1, stream) != 1) {
+            goto err;
+        }
+        entry.path[pathLength] = '\0';
+
+        uint32_t unpacked = SDL_SwapLE32(fields[0]);
+        uint32_t stored = SDL_SwapLE32(fields[1]);
+        uint32_t offset = SDL_SwapLE32(fields[2]);
+        long dataSize = tableStart - archiveStart;
+        if (entry.compressed > 1 || unpacked > INT_MAX || offset > dataSize || stored > dataSize - offset
+            || (entry.compressed == 0 && stored != unpacked)
+            || (entry.compressed == 1 && stored == 0)) {
+            goto err;
+        }
+        entry.uncompressedSize = unpacked;
+        entry.dataSize = stored;
+        entry.dataOffset = offset;
+    }
+    if (ftell(stream) != tableEnd) {
         goto err;
     }
 
     dbase->path = compat_strdup(filePath);
-    dbase->dataOffset = fileSize - dbaseDataSize;
+    if (dbase->path == nullptr) {
+        goto err;
+    }
+    dbase->dataOffset = archiveStart;
 
     fclose(stream);
 
@@ -294,7 +304,7 @@ int dfileClose(DFile* stream)
 
     int rc = 0;
 
-    if (stream->entry->compressed == 1) {
+    if (stream->decompressionStream != nullptr) {
         if (inflateEnd(stream->decompressionStream) != Z_OK) {
             rc = -1;
         }
@@ -308,8 +318,8 @@ int dfileClose(DFile* stream)
         free(stream->decompressionBuffer);
     }
 
-    if (stream->stream != nullptr) {
-        fclose(stream->stream);
+    if (stream->stream != nullptr && fclose(stream->stream) != 0) {
+        rc = -1;
     }
 
     // Loop thru open file handles and find previous to remove current handle
@@ -733,10 +743,11 @@ static bool dbaseParseZip(DBase* dbase, FILE* stream, int& errorFlags)
     constexpr unsigned int kCentralDirSignature = 0x02014b50;
     constexpr int kMaxEocdSearch = 65557;
 
-    int fileSize = getFileSize(stream);
-    if (fileSize < 22) {
+    long size = getFileSize(stream);
+    if (size < 22 || size > INT_MAX) {
         return false;
     }
+    int fileSize = static_cast<int>(size);
 
     // Try the common case first: no comment, EOCD is the last 22 bytes.
     unsigned char tail[22];
@@ -805,6 +816,16 @@ static bool dbaseParseZip(DBase* dbase, FILE* stream, int& errorFlags)
         return false;
     }
 
+    constexpr unsigned int kCentralEntrySize = 46;
+    constexpr unsigned int kMaxCentralDirectory = 64 * 1024 * 1024;
+    if (centralDirOffset > static_cast<unsigned int>(eocdOffset)
+        || centralDirSize > static_cast<unsigned int>(eocdOffset) - centralDirOffset
+        || centralDirSize > kMaxCentralDirectory
+        || totalEntries > centralDirSize / kCentralEntrySize) {
+        return false;
+    }
+    long centralDirEnd = centralDirOffset + centralDirSize;
+
     // If any entry is skipped, entries will contain unused elements at the end. But this is acceptable because DBaseEntry is small and both qsort and bsearch use entriesLength.
     dbase->entries = static_cast<DBaseEntry*>(malloc(sizeof(*dbase->entries) * totalEntries));
     if (!dbase->entries) {
@@ -820,6 +841,10 @@ static bool dbaseParseZip(DBase* dbase, FILE* stream, int& errorFlags)
     dbase->entriesLength = 0;
 
     for (unsigned short entryIndex = 0; entryIndex < totalEntries; entryIndex++) {
+        long pos = ftell(stream);
+        if (pos < 0 || centralDirEnd - pos < kCentralEntrySize) {
+            return false;
+        }
         unsigned int signature;
         unsigned short flags, method;
         int compressedSize, uncompressedSize, localHeaderOffset;
@@ -853,9 +878,11 @@ static bool dbaseParseZip(DBase* dbase, FILE* stream, int& errorFlags)
         if (diskNumberStart != 0) {
             errorFlags |= DBASE_ERROR_MULTI_DISK;
         }
-        // Skip files larger than 2GB since our DBaseEntry uses signed int
-        if (compressedSize < 0 || uncompressedSize < 0 || localHeaderOffset < 0) {
-            continue;
+        long variableSize = static_cast<long>(fileNameLength) + extraFieldLength + fileCommentLength;
+        if (compressedSize < 0 || uncompressedSize < 0 || localHeaderOffset < 0
+            || fileNameLength == 0 || fileNameLength >= COMPAT_MAX_PATH
+            || variableSize > centralDirEnd - pos - kCentralEntrySize) {
+            return false;
         }
 
         // Read and normalize filename.
@@ -864,6 +891,7 @@ static bool dbaseParseZip(DBase* dbase, FILE* stream, int& errorFlags)
             return false;
         }
         if (fread(fileName, fileNameLength, 1, stream) != 1
+            || memchr(fileName, '\0', fileNameLength) != nullptr
             // Skip extra field and file comment.
             || fseek(stream, extraFieldLength + fileCommentLength, SEEK_CUR) != 0) {
             free(fileName);
@@ -898,7 +926,12 @@ static bool dbaseParseZip(DBase* dbase, FILE* stream, int& errorFlags)
         long savedPos = ftell(stream);
         unsigned short localFileNameLength;
         unsigned short localExtraFieldLength;
-        if (fseek(stream, localHeaderOffset + 26, SEEK_SET) != 0
+        unsigned int localSignature;
+        if (savedPos < 0 || localHeaderOffset > static_cast<long>(centralDirOffset) - 30
+            || fseek(stream, localHeaderOffset, SEEK_SET) != 0
+            || !dbaseReadValue(stream, &localSignature)
+            || localSignature != 0x04034b50
+            || fseek(stream, 22, SEEK_CUR) != 0
             || !dbaseReadValue(stream, &localFileNameLength)
             || !dbaseReadValue(stream, &localExtraFieldLength)
             || fseek(stream, savedPos, SEEK_SET) != 0) {
@@ -907,10 +940,12 @@ static bool dbaseParseZip(DBase* dbase, FILE* stream, int& errorFlags)
         }
 
         // Compute absolute offset to file data (past local file header).
-        int dataOffset = localHeaderOffset + 30 + localFileNameLength + localExtraFieldLength;
-        if (dataOffset < 0) {
+        long long dataOffset = static_cast<long long>(localHeaderOffset) + 30 + localFileNameLength + localExtraFieldLength;
+        if (dataOffset > centralDirOffset || compressedSize > centralDirOffset - dataOffset
+            || (compressed == 0 && compressedSize != uncompressedSize)
+            || (compressed == 1 && compressedSize == 0)) {
             free(fileName);
-            continue;
+            return false;
         }
 
         DBaseEntry* entry = &dbase->entries[dbase->entriesLength];
@@ -933,6 +968,9 @@ static bool dbaseParseZip(DBase* dbase, FILE* stream, int& errorFlags)
 // 0x4E5D9C dfile_fopen_helper
 static DFile* dfileOpenInternal(DBase* dbase, const char* filePath, const char* mode, DFile* dfile)
 {
+    if (dbase->entriesLength == 0) {
+        return nullptr;
+    }
     DBaseEntry* entry = (DBaseEntry*)bsearch(filePath, dbase->entries, dbase->entriesLength, sizeof(*dbase->entries), dbaseFindEntryByFilePath);
     if (entry == nullptr) {
         goto err;
@@ -986,7 +1024,7 @@ static DFile* dfileOpenInternal(DBase* dbase, const char* filePath, const char* 
         // passed via parameter, which might already have stream and
         // buffer allocated.
         if (dfile->decompressionStream == nullptr) {
-            dfile->decompressionStream = (z_streamp)malloc(sizeof(*dfile->decompressionStream));
+            dfile->decompressionStream = static_cast<z_streamp>(calloc(1, sizeof(*dfile->decompressionStream)));
             if (dfile->decompressionStream == nullptr) {
                 goto err;
             }
@@ -1107,6 +1145,7 @@ static bool dfileReadCompressed(DFile* stream, void* ptr, size_t size)
     stream->decompressionStream->next_out = (Bytef*)ptr;
     stream->decompressionStream->avail_out = size;
 
+    int result = Z_OK;
     do {
         if (stream->decompressionStream->avail_out == 0) {
             // Everything was decompressed.
@@ -1126,9 +1165,10 @@ static bool dfileReadCompressed(DFile* stream, void* ptr, size_t size)
 
             stream->compressedBytesRead += bytesToRead;
         }
-    } while (inflate(stream->decompressionStream, Z_NO_FLUSH) == Z_OK);
+        result = inflate(stream->decompressionStream, Z_NO_FLUSH);
+    } while (result == Z_OK);
 
-    if (stream->decompressionStream->avail_out != 0) {
+    if ((result != Z_OK && result != Z_STREAM_END) || stream->decompressionStream->avail_out != 0) {
         // There are some data still waiting, which means there was in error
         // during decompression loop above.
         return false;

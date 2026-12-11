@@ -18,6 +18,7 @@
 #include "game.h"
 #include "game_dialog.h"
 #include "game_movie.h"
+#include "hero_appearance.h"
 #include "input.h"
 #include "interface.h"
 #include "interpreter.h"
@@ -30,6 +31,7 @@
 #include "mouse.h"
 #include "obj_types.h"
 #include "object.h"
+#include "party_control.h"
 #include "party_member.h"
 #include "perk.h"
 #include "proto.h"
@@ -44,8 +46,12 @@
 #include "sfall_ini.h"
 #include "sfall_kb_helpers.h"
 #include "sfall_lists.h"
+#include "sfall_memory.h"
 #include "sfall_metarules.h"
+#include "sfall_perks.h"
 #include "sfall_script_hooks.h"
+#include "sfall_stubs.h"
+#include "sfall_vfs.h"
 #include "skill.h"
 #include "stat.h"
 #include "svga.h"
@@ -107,22 +113,75 @@ static void op_obj_is_carrying_obj(Program* program)
     programStackPushInteger(program, count);
 }
 
-// read_byte
-static void op_read_byte(Program* program)
+static void sfallMemoryUnsupported(Program* program, int opcode, int address)
 {
-    int addr = programStackPopInteger(program);
+    debugPrint("%s: opcode 0x%x at address 0x%x isn't supported", program->name, opcode, address);
+}
+
+// read_byte, read_short, read_int (sfall_memory.h).
+template <int Opcode>
+static void op_read_memory(Program* program)
+{
+    int address = programStackPopInteger(program);
 
     int value = 0;
-    switch (addr) {
-    case 0x56D38C:
-        value = combatGetTargetHighlight();
-        break;
-    default:
-        debugPrint("%s: attempt to 'read_byte' at 0x%x", program->name, addr);
-        break;
+    if (!sfallMemoryRead(Opcode, address, &value)) {
+        sfallMemoryUnsupported(program, Opcode, address);
     }
 
     programStackPushInteger(program, value);
+}
+
+// read_string: no supported address.
+static void op_read_string(Program* program)
+{
+    int address = programStackPopInteger(program);
+    sfallMemoryUnsupported(program, 0x8159, address);
+    programStackPushString(program, "");
+}
+
+// write_byte, write_short, write_int, write_string.
+template <int Opcode>
+static void op_write_memory(Program* program)
+{
+    ProgramValue value = programStackPopValue(program);
+    int address = programStackPopInteger(program);
+
+    // As sfall: only an integer value.
+    if (!value.isInt()) {
+        return;
+    }
+
+    if (!sfallMemoryWrite(Opcode, address, value.integerValue)) {
+        sfallMemoryUnsupported(program, Opcode, address);
+    }
+}
+
+// call_offset_v0..v4 (no result), call_offset_r0..r4 (a result).
+template <int Opcode>
+static void op_call_offset(Program* program)
+{
+    constexpr int kArgCount = (Opcode - 0x81D2) % 5;
+    constexpr bool kReturns = Opcode >= 0x81D7;
+
+    // As sfall: every argument an integer, or no call.
+    bool legal = true;
+    int args[4] = { 0 };
+    for (int index = kArgCount - 1; index >= 0; index--) {
+        ProgramValue arg = programStackPopValue(program);
+        legal = legal && arg.isInt();
+        args[index] = arg.isInt() ? arg.integerValue : 0;
+    }
+    int address = programStackPopInteger(program);
+
+    int result = 0;
+    if (legal && !sfallMemoryCall(Opcode, address, args, &result)) {
+        sfallMemoryUnsupported(program, Opcode, address);
+    }
+
+    if (kReturns) {
+        programStackPushInteger(program, result);
+    }
 }
 
 // set_pc_base_stat
@@ -1249,38 +1308,10 @@ static void op_get_light_level(Program* program)
     programStackPushInteger(program, lightGetAmbientIntensity());
 }
 
-// note: might need to be updated when Hero Appearance is implemented
+// The player's art anew (his armor, weapon, sex and look).
 static void op_refresh_pc_art(Program* program)
 {
-    if (gDude == nullptr) {
-        return;
-    }
-
-    Rect rect;
-    objectGetRect(gDude, &rect);
-
-    const FrmId dudeFrmId = FrmId(gDude);
-    AnimationType anim = dudeFrmId.animationType();
-    Rotation rotation = dudeFrmId.rotation();
-
-    _proto_dude_update_gender();
-
-    const FrmId frmId = inventoryComputeCritterFrmId(gDude,
-        gDude->pid,
-        critterGetItem2(gDude),
-        critterGetItem1(gDude),
-        critterGetArmor(gDude),
-        interfaceGetCurrentHand(),
-        anim,
-        rotation);
-
-    // CE: When changing gender, the refreshed rect can be smaller than the original one,
-    // which can leave a momentary ghost.  We union with old rect to avoid that.
-    Rect newRect;
-    objectSetFrmId(gDude, frmId, nullptr);
-    objectGetRect(gDude, &newRect);
-    rectUnion(&rect, &newRect, &rect);
-    tileWindowRefreshRect(&rect, gDude->elevation);
+    heroAppearanceRefreshDude();
 }
 
 // create_message_window
@@ -1433,8 +1464,7 @@ static void op_get_tile_fid(Program* program)
 
     int squareData = _square[elevation]->tileFid[squareTile];
 
-    // Sfall's FRM Limit patch extended FrameId from 12 bits (mask 0xFFF) to 14 bits (mask 0x3FFF), but code doesn't support it yet.
-    // Check the sfall versions prior 4.3.9
+    // Tile numbers have 14 bits, as sfall's FRM limit patch (MoreTiles).
     switch (mode) {
     case 1:
         // roof tile frame id
@@ -2037,8 +2067,39 @@ static void op_set_fake_trait(Program* program)
     int image = programStackPopInteger(program);
     int active = programStackPopInteger(program);
     char* name = programStackPopString(program);
+    sfallSetFakeTrait(name, active, image, desc);
+}
 
-    programPrintError("set_fake_trait: not implemented!");
+static void op_set_fake_perk(Program* program)
+{
+    char* desc = programStackPopString(program);
+    int image = programStackPopInteger(program);
+    int level = programStackPopInteger(program);
+    char* name = programStackPopString(program);
+    sfallSetFakePerk(name, level, image, desc);
+}
+
+// A perk's name, or the id of one of sfall's extra perks (perks.ini; not in
+// the fork: 0).
+static void op_has_fake_perk(Program* program)
+{
+    ProgramValue value = programStackPopValue(program);
+    int level = 0;
+    int objectId = gDude != nullptr ? gDude->id : 0;
+    bool player = !partyControlIsNpcControlled();
+    if (value.isString()) {
+        level = sfallHasFakePerk(programGetString(program, value.opcode, value.integerValue), objectId, player);
+    } else if (value.isInt() && player) {
+        level = sfallHasFakePerk(value.integerValue, objectId);
+    }
+    programStackPushInteger(program, level);
+}
+
+static void op_has_fake_trait(Program* program)
+{
+    char* name = programStackPopString(program);
+    int objectId = gDude != nullptr ? gDude->id : 0;
+    programStackPushInteger(program, sfallHasFakeTrait(name, objectId, !partyControlIsNpcControlled()));
 }
 
 static void op_show_iface_tag(Program* program)
@@ -2237,8 +2298,7 @@ static void op_fs_create(Program* program)
 {
     int size = programStackPopInteger(program);
     char* path = programStackPopString(program);
-    programPrintError("fs_create: not implemented!");
-    programStackPushInteger(program, -1);
+    programStackPushInteger(program, sfallFileSystemCreate(path, size));
 }
 
 static void op_fs_delete(Program* program)
@@ -2247,45 +2307,169 @@ static void op_fs_delete(Program* program)
     sfallFileSystemDelete(id);
 }
 
+// A party member by pid (int) or by name (string), as sfall's NPC opcodes.
+static void popPartyMember(Program* program, int* pid, const char** name)
+{
+    ProgramValue value = programStackPopValue(program);
+    *pid = 0;
+    *name = nullptr;
+    if (value.isString()) {
+        *name = programGetString(program, value.opcode, value.integerValue);
+    } else {
+        *pid = value.integerValue;
+    }
+}
+
+static void op_inc_npc_level(Program* program)
+{
+    int pid;
+    const char* name;
+    popPartyMember(program, &pid, &name);
+    partyMemberIncLevel(pid, name);
+}
+
+static void op_get_npc_level(Program* program)
+{
+    int pid;
+    const char* name;
+    popPartyMember(program, &pid, &name);
+    programStackPushInteger(program, partyMemberGetLevel(pid, name));
+}
+
+static void op_fs_write_byte(Program* program)
+{
+    int value = programStackPopInteger(program);
+    int id = programStackPopInteger(program);
+    sfallVfsWriteByte(id, value);
+}
+
+static void op_fs_write_short(Program* program)
+{
+    int value = programStackPopInteger(program);
+    int id = programStackPopInteger(program);
+    sfallVfsWriteShort(id, value);
+}
+
+static void op_fs_write_int(Program* program)
+{
+    int value = programStackPopInteger(program);
+    int id = programStackPopInteger(program);
+    sfallVfsWriteInt(id, value);
+}
+
+// The value's raw bits, as sfall writes them (a float stays a float).
+static void op_fs_write_float(Program* program)
+{
+    ProgramValue value = programStackPopValue(program);
+    int id = programStackPopInteger(program);
+    int bits = value.integerValue;
+    if (value.opcode == VALUE_TYPE_FLOAT) {
+        memcpy(&bits, &value.floatValue, sizeof(bits));
+    }
+    sfallVfsWriteInt(id, bits);
+}
+
+static void op_fs_write_string(Program* program)
+{
+    char* text = programStackPopString(program);
+    int id = programStackPopInteger(program);
+    sfallVfsWriteString(id, text, true);
+}
+
+static void op_fs_write_bstring(Program* program)
+{
+    char* text = programStackPopString(program);
+    int id = programStackPopInteger(program);
+    sfallVfsWriteString(id, text, false);
+}
+
+static void op_fs_read_byte(Program* program)
+{
+    int id = programStackPopInteger(program);
+    programStackPushInteger(program, sfallVfsReadByte(id));
+}
+
+static void op_fs_read_short(Program* program)
+{
+    int id = programStackPopInteger(program);
+    programStackPushInteger(program, sfallVfsReadShort(id));
+}
+
+static void op_fs_read_int(Program* program)
+{
+    int id = programStackPopInteger(program);
+    programStackPushInteger(program, sfallVfsReadInt(id));
+}
+
+static void op_fs_read_float(Program* program)
+{
+    int id = programStackPopInteger(program);
+    int bits = sfallVfsReadInt(id);
+    float value;
+    memcpy(&value, &bits, sizeof(value));
+    programStackPushFloat(program, value);
+}
+
+static void op_fs_size(Program* program)
+{
+    int id = programStackPopInteger(program);
+    programStackPushInteger(program, sfallVfsSize(id));
+}
+
+static void op_fs_pos(Program* program)
+{
+    int id = programStackPopInteger(program);
+    programStackPushInteger(program, sfallVfsPos(id));
+}
+
+static void op_fs_seek(Program* program)
+{
+    int pos = programStackPopInteger(program);
+    int id = programStackPopInteger(program);
+    sfallVfsSeek(id, pos);
+}
+
+static void op_fs_resize(Program* program)
+{
+    int size = programStackPopInteger(program);
+    int id = programStackPopInteger(program);
+    sfallVfsResize(id, size);
+}
+
 static void op_set_hero_style(Program* program)
 {
     int style = programStackPopInteger(program);
-    programPrintError("set_hero_style: not implemented!");
+    heroAppearanceSetStyle(style);
 }
 
 static void op_set_hero_race(Program* program)
 {
     int race = programStackPopInteger(program);
-    programPrintError("set_hero_race: not implemented!");
+    heroAppearanceSetRace(race);
 }
 
 // Note: opcodes should pop arguments off the stack in reverse order
 void sfallOpcodesInit()
 {
-    // ref. https://github.com/sfall-team/sfall/blob/71ecec3d405bd5e945f157954618b169e60068fe/artifacts/scripting/sfall%20opcode%20list.txt#L145
-    // Note: we can't really implement these since address space is different.
-    // We can potentially special case some of them, but we should try to avoid that.
-    // 0x8156 - int   read_byte(int address)
-    interpreterRegisterOpcode(0x8156, op_read_byte);
-    // 0x8157 - int   read_short(int address)
-    // 0x8158 - int   read_int(int address)
-    // 0x8159 - string read_string(int address)
-
-    // ^ 0x81cf - void  write_byte(int address, int value)
-    // ^ 0x81d0 - void  write_short(int address, int value)
-    // ^ 0x81d1 - void  write_int(int address, int value)
-    // ^ 0x821b - void  write_string(int address, string value)
-
-    // ^ 0x81d2 - void  call_offset_v0(int address)
-    // ^ 0x81d3 - void  call_offset_v1(int address, int arg1)
-    // ^ 0x81d4 - void  call_offset_v2(int address, int arg1, int arg2)
-    // ^ 0x81d5 - void  call_offset_v3(int address, int arg1, int arg2, int arg3)
-    // ^ 0x81d6 - void  call_offset_v4(int address, int arg1, int arg2, int arg3, int arg4)
-    // ^ 0x81d7 - int   call_offset_r0(int address)
-    // ^ 0x81d8 - int   call_offset_r1(int address, int arg1)
-    // ^ 0x81d9 - int   call_offset_r2(int address, int arg1, int arg2)
-    // ^ 0x81da - int   call_offset_r3(int address, int arg1, int arg2, int arg3)
-    // ^ 0x81db - int   call_offset_r4(int address, int arg1, int arg2, int arg3, int arg4)
+    // Raw memory: only the 1.02d addresses sfall_memory_map.h supports.
+    interpreterRegisterOpcode(0x8156, op_read_memory<0x8156>); // read_byte
+    interpreterRegisterOpcode(0x8157, op_read_memory<0x8157>); // read_short
+    interpreterRegisterOpcode(0x8158, op_read_memory<0x8158>); // read_int
+    interpreterRegisterOpcode(0x8159, op_read_string); // read_string
+    interpreterRegisterOpcode(0x81CF, op_write_memory<0x81CF>); // write_byte
+    interpreterRegisterOpcode(0x81D0, op_write_memory<0x81D0>); // write_short
+    interpreterRegisterOpcode(0x81D1, op_write_memory<0x81D1>); // write_int
+    interpreterRegisterOpcode(0x821B, op_write_memory<0x821B>); // write_string
+    interpreterRegisterOpcode(0x81D2, op_call_offset<0x81D2>); // call_offset_v0
+    interpreterRegisterOpcode(0x81D3, op_call_offset<0x81D3>); // call_offset_v1
+    interpreterRegisterOpcode(0x81D4, op_call_offset<0x81D4>); // call_offset_v2
+    interpreterRegisterOpcode(0x81D5, op_call_offset<0x81D5>); // call_offset_v3
+    interpreterRegisterOpcode(0x81D6, op_call_offset<0x81D6>); // call_offset_v4
+    interpreterRegisterOpcode(0x81D7, op_call_offset<0x81D7>); // call_offset_r0
+    interpreterRegisterOpcode(0x81D8, op_call_offset<0x81D8>); // call_offset_r1
+    interpreterRegisterOpcode(0x81D9, op_call_offset<0x81D9>); // call_offset_r2
+    interpreterRegisterOpcode(0x81DA, op_call_offset<0x81DA>); // call_offset_r3
+    interpreterRegisterOpcode(0x81DB, op_call_offset<0x81DB>); // call_offset_r4
 
     // 0x815a - void set_pc_base_stat(Stat stat, int value)
     interpreterRegisterOpcode(0x815A, op_set_pc_base_stat);
@@ -2511,7 +2695,9 @@ void sfallOpcodesInit()
     // 0x81a4 - void set_eax_environment(int environment)
 
     // 0x81a5 - void inc_npc_level(int pid/string name)
+    interpreterRegisterOpcode(0x81a5, op_inc_npc_level);
     // 0x8241 - int  get_npc_level(int pid/string name)
+    interpreterRegisterOpcode(0x8241, op_get_npc_level);
 
     // 0x81a6 - int get_viewport_x()
     // 0x81a7 - int get_viewport_y()
@@ -2533,6 +2719,7 @@ void sfallOpcodesInit()
     interpreterRegisterOpcode(0x81B6, op_set_car_current_town);
 
     // 0x81bb - void set_fake_perk(string name, int level, int image, string desc)
+    interpreterRegisterOpcode(0x81BB, op_set_fake_perk);
     // 0x81bc - void set_fake_trait(string name, int active, int image, string desc)
     interpreterRegisterOpcode(0x81BC, op_set_fake_trait);
     // 0x81bd - void set_selectable_perk(string name, int active, int image, string desc)
@@ -2540,7 +2727,9 @@ void sfallOpcodesInit()
     // 0x81bf - void hide_real_perks()
     // 0x81c0 - void show_real_perks()
     // 0x81c1 - int has_fake_perk(string name/int extraPerkID)
+    interpreterRegisterOpcode(0x81C1, op_has_fake_perk);
     // 0x81c2 - int has_fake_trait(string name)
+    interpreterRegisterOpcode(0x81C2, op_has_fake_trait);
     // 0x81c3 - void perk_add_mode(int type)
     // 0x81c4 - void clear_selectable_perks()
     // 0x8225 - void remove_trait(Trait trait)
@@ -2635,21 +2824,35 @@ void sfallOpcodesInit()
     // 0x81f9 - int   fs_find(string path)
     interpreterRegisterOpcode(0x81f9, op_fs_find);
     // 0x81fa - void  fs_write_byte(int id, int data)
+    interpreterRegisterOpcode(0x81fa, op_fs_write_byte);
     // 0x81fb - void  fs_write_short(int id, int data)
+    interpreterRegisterOpcode(0x81fb, op_fs_write_short);
     // 0x81fc - void  fs_write_int(int id, int data)
+    interpreterRegisterOpcode(0x81fc, op_fs_write_int);
     // 0x81fd - void  fs_write_float(int id, int data)
+    interpreterRegisterOpcode(0x81fd, op_fs_write_float);
     // 0x81fe - void  fs_write_string(int id, string data)
+    interpreterRegisterOpcode(0x81fe, op_fs_write_string);
     // 0x8208 - void  fs_write_bstring(int id, string data)
+    interpreterRegisterOpcode(0x8208, op_fs_write_bstring);
     // 0x8209 - int   fs_read_byte(int id)
+    interpreterRegisterOpcode(0x8209, op_fs_read_byte);
     // 0x820a - int   fs_read_short(int id)
+    interpreterRegisterOpcode(0x820a, op_fs_read_short);
     // 0x820b - int   fs_read_int(int id)
+    interpreterRegisterOpcode(0x820b, op_fs_read_int);
     // 0x820c - float fs_read_float(int id)
+    interpreterRegisterOpcode(0x820c, op_fs_read_float);
     // 0x81ff - void  fs_delete(int id)
     interpreterRegisterOpcode(0x81ff, op_fs_delete);
     // 0x8200 - int   fs_size(int id)
+    interpreterRegisterOpcode(0x8200, op_fs_size);
     // 0x8201 - int   fs_pos(int id)
+    interpreterRegisterOpcode(0x8201, op_fs_pos);
     // 0x8202 - void  fs_seek(int id, int pos)
+    interpreterRegisterOpcode(0x8202, op_fs_seek);
     // 0x8203 - void  fs_resize(int id, int size)
+    interpreterRegisterOpcode(0x8203, op_fs_resize);
 
     // 0x8204 - int  get_proto_data(int pid, int offset)
     interpreterRegisterOpcode(0x8204, op_get_proto_data);

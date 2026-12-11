@@ -766,6 +766,14 @@ int pcGetStat(PcStat pcStat)
     return pcStatIsValid(pcStat) ? gPcStatValues[pcStat] : 0;
 }
 
+// SFALL: Party control - the value as it is, with no checks or level ups.
+void pcSetStatRaw(PcStat pcStat, int value)
+{
+    if (pcStatIsValid(pcStat)) {
+        gPcStatValues[pcStat] = value;
+    }
+}
+
 // 0x4AF910
 int pcSetStat(PcStat pcStat, int value)
 {

@@ -9,6 +9,7 @@
 #include "db.h"
 #include "debug.h"
 #include "memory_manager.h"
+#include "mp3_decode.h"
 #include "ogg_decoder.h"
 #include "platform_compat.h"
 #include "sound.h"
@@ -47,11 +48,14 @@ enum AudioOpenMode : int {
     AUDIO_OPEN_MODE_COMPRESSED = 1, // ACM
     AUDIO_OPEN_MODE_WAV = 2,
     AUDIO_OPEN_MODE_OGG = 3,
+    AUDIO_OPEN_MODE_MP3 = 4,
 };
 
 static bool defaultCompressionFunc(char* filePath);
 static int audioSoundDecoderReadHandler(void* data, void* buf, unsigned int size);
 static bool audioIsWavePath(const char* filePath);
+static bool audioIsMp3Path(const char* filePath);
+static bool audioDecodeMp3(File* stream, AudioFileInfo* info, unsigned char** dataPtr, int* sizePtr);
 static bool audioDecodeWave(File* stream, AudioFileInfo* info, unsigned char** dataPtr, int* sizePtr);
 
 // 0x5108BC queryCompressedFunc
@@ -84,6 +88,48 @@ static bool audioIsWavePath(const char* filePath)
 {
     const char* dot = strrchr(filePath, '.');
     return dot != nullptr && compat_stricmp(dot + 1, "wav") == 0;
+}
+
+static bool audioIsMp3Path(const char* filePath)
+{
+    const char* dot = strrchr(filePath, '.');
+    return dot != nullptr && compat_stricmp(dot + 1, "mp3") == 0;
+}
+
+static void* audioMp3Allocate(size_t size)
+{
+    return internal_malloc_safe(size, __FILE__, __LINE__);
+}
+
+static void audioMp3Release(void* ptr)
+{
+    internal_free_safe(ptr, __FILE__, __LINE__);
+}
+
+// An mp3 sfall's AllowDShowSound plays in place of an ACM, decoded whole
+// into 16-bit PCM like a WAV.
+static bool audioDecodeMp3(File* stream, AudioFileInfo* info, unsigned char** dataPtr, int* sizePtr)
+{
+    int fileSize = fileGetSize(stream);
+    if (fileSize <= 0) {
+        return false;
+    }
+
+    unsigned char* fileData = reinterpret_cast<unsigned char*>(internal_malloc_safe(fileSize, __FILE__, __LINE__));
+    bool success = false;
+    Mp3DecodedAudio decoded;
+    if (fileRead(fileData, 1, fileSize, stream) == fileSize
+        && mp3DecodeMemory(fileData, fileSize, audioMp3Allocate, audioMp3Release, &decoded)) {
+        info->channels = decoded.channels;
+        info->sampleRate = decoded.sampleRate;
+        info->bitsPerSample = 16;
+        *dataPtr = reinterpret_cast<unsigned char*>(decoded.samples);
+        *sizePtr = static_cast<int>(decoded.frameCount * decoded.channels * sizeof(short));
+        success = true;
+    }
+
+    internal_free_safe(fileData, __FILE__, __LINE__);
+    return success;
 }
 
 static bool audioDecodeWave(File* stream, AudioFileInfo* info, unsigned char** dataPtr, int* sizePtr)
@@ -188,7 +234,7 @@ done:
 
 // AudioOpen
 // 0x41A2EC
-int audioOpen(const char* fname, AudioFileInfo* info, bool* isMemoryBackedPtr)
+static int audioOpenFile(const char* fname, AudioFileInfo* info, bool* isMemoryBackedPtr, FileLookup lookup)
 {
     char path[COMPAT_MAX_PATH];
     snprintf(path, sizeof(path), "%s", fname);
@@ -198,13 +244,15 @@ int audioOpen(const char* fname, AudioFileInfo* info, bool* isMemoryBackedPtr)
         openMode = AUDIO_OPEN_MODE_WAV;
     } else if (oggDecoderIsFilePath(path)) {
         openMode = AUDIO_OPEN_MODE_OGG;
+    } else if (audioIsMp3Path(path)) {
+        openMode = AUDIO_OPEN_MODE_MP3;
     } else if (queryCompressedFunc(path)) {
         openMode = AUDIO_OPEN_MODE_COMPRESSED;
     } else {
         openMode = AUDIO_OPEN_MODE_RAW;
     }
 
-    File* stream = fileOpen(path, "rb");
+    File* stream = fileOpen(path, "rb", lookup);
     if (stream == nullptr) {
         debugPrint("AudioOpen: Couldn't open %s for read\n", path);
         return -1;
@@ -231,12 +279,14 @@ int audioOpen(const char* fname, AudioFileInfo* info, bool* isMemoryBackedPtr)
     audioFile->flags = AUDIO_IN_USE;
     audioFile->stream = stream;
 
-    if (openMode == AUDIO_OPEN_MODE_WAV || openMode == AUDIO_OPEN_MODE_OGG) {
+    if (openMode == AUDIO_OPEN_MODE_WAV || openMode == AUDIO_OPEN_MODE_OGG || openMode == AUDIO_OPEN_MODE_MP3) {
         AudioFileInfo decodedInfo = {};
         audioFile->flags |= AUDIO_MEMORY;
         bool decoded = false;
         if (openMode == AUDIO_OPEN_MODE_WAV) {
             decoded = audioDecodeWave(stream, &decodedInfo, &(audioFile->data), &(audioFile->fileSize));
+        } else if (openMode == AUDIO_OPEN_MODE_MP3) {
+            decoded = audioDecodeMp3(stream, &decodedInfo, &(audioFile->data), &(audioFile->fileSize));
         } else {
             AudioFileInfo audioFileInfo = {};
             decoded = oggDecoderDecode(stream, &audioFileInfo, &(audioFile->data), &(audioFile->fileSize));
@@ -296,6 +346,16 @@ int audioOpen(const char* fname, AudioFileInfo* info, bool* isMemoryBackedPtr)
     audioFile->position = 0;
 
     return index + 1;
+}
+
+int audioOpen(const char* fname, AudioFileInfo* info, bool* isMemoryBackedPtr)
+{
+    return audioOpenFile(fname, info, isMemoryBackedPtr, FileLookup::All);
+}
+
+int audioOpenPhysical(const char* fname, AudioFileInfo* info, bool* isMemoryBackedPtr)
+{
+    return audioOpenFile(fname, info, isMemoryBackedPtr, FileLookup::PhysicalOnly);
 }
 
 // 0x41A50C

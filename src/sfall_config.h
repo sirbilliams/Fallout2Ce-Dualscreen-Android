@@ -26,6 +26,12 @@ extern bool gSfallConfigInitialized;
 extern Config gSfallConfig;
 
 bool sfallConfigInit(int argc, char** argv);
+// ddraw.ini [section] key as a number, [defaultValue] (sfall's own) when
+// not set.
+int sfallConfigInt(const char* section, const char* key, int defaultValue);
+// ddraw.ini [Misc] FemaleDialogMsgs: a female player's dialog texts come from
+// dialog_female\ (1), her movies' subtitles from cuts_female\ too (2).
+bool sfallFemaleTexts(int level);
 void sfallConfigExit();
 
 } // namespace fallout

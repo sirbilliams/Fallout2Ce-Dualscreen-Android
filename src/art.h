@@ -97,6 +97,10 @@ public:
     static constexpr short kInvalidFrameId = -1;
     static constexpr short kMinFrameId = 0;
     static constexpr short kMaxFrameId = 4095;
+    // SFALL: MoreTiles (always on in sfall) - tiles have 14 bits.
+    static constexpr short kMaxTileFrameId = 16383;
+
+    static constexpr int maxFrameIdFor(ObjectType objectType) { return objectType == OBJ_TYPE_TILE ? kMaxTileFrameId : kMaxFrameId; }
 
     constexpr FrmId()
         : FrmId(
@@ -191,7 +195,7 @@ public:
     constexpr bool hasRotation() const { return hasFid() && rotationIsValid(rotationFromFid(_fid)); }
     constexpr bool hasAnimationType() const { return hasFid() && animationTypeIsValid(animationTypeFromFid(_fid)); }
 
-    bool valid() const { return !empty() && hasObjectType() && ((_frameId >= kMinFrameId && _frameId <= kMaxFrameId) || _path != nullptr); }
+    bool valid() const { return !empty() && hasObjectType() && ((_frameId >= kMinFrameId && _frameId <= maxFrameIdFor(_objectType)) || _path != nullptr); }
 
     bool exist() const { return hasFid() && valid() && exist(_fid, _builtPath); }
 
@@ -253,6 +257,8 @@ public:
 
 protected:
     static constexpr int kFrameIdMask = 0x00000FFF;
+    // SFALL: MoreTiles - a tile's number takes 2 of the weapon code's bits.
+    static constexpr int kTileFrameIdMask = 0x00003FFF;
     static constexpr int kWeaponAnimationMask = 0x0000F000;
     static constexpr int kAnimationTypeMask = 0x00FF0000;
     static constexpr int kObjectTypeMask = 0x0F000000;
@@ -266,7 +272,7 @@ protected:
     constexpr FrmId(ObjectType objectType, int fid, int frameId, const char* path)
         : _objectType(objectType)
         , _fid(fid)
-        , _frameId(frameId < kMinFrameId ? kInvalidFrameId : frameIdFromFid(frameId))
+        , _frameId(frameId < kMinFrameId ? kInvalidFrameId : (frameId & frameIdMaskFor(objectType)))
         , _path(path)
     {
     }
@@ -281,8 +287,25 @@ private:
 
     bool empty() const { return (*this) == Empty(); }
 
-    static constexpr int frameIdFromFid(int fid) { return fid & kFrameIdMask; }
-    static constexpr WeaponAnimation weaponAnimationFromFid(int fid) { return static_cast<WeaponAnimation>((fid & kWeaponAnimationMask) >> kWeaponAnimationMaskPosition); }
+    static constexpr int frameIdMaskFor(ObjectType objectType) { return objectType == OBJ_TYPE_TILE ? kTileFrameIdMask : kFrameIdMask; }
+    static constexpr int frameIdFromFid(int fid) { return fid & frameIdMaskFor(objectTypeFromFid(fid)); }
+
+public:
+    // The parts of a FID (art.cc's file names).
+    static constexpr int frameIdFromFidPublic(int fid) { return frameIdFromFid(fid); }
+    static constexpr WeaponAnimation weaponAnimationFromFidPublic(int fid) { return weaponAnimationFromFid(fid); }
+    static constexpr AnimationType animationTypeFromFidPublic(int fid) { return animationTypeFromFid(fid); }
+    static constexpr ObjectType objectTypeFromFidPublic(int fid) { return objectTypeFromFid(fid); }
+    static constexpr Rotation rotationFromFidPublic(int fid) { return rotationFromFid(fid); }
+
+private:
+    // A tile's flags occupy the two bits above its 14-bit frame ID.
+    static constexpr WeaponAnimation weaponAnimationFromFid(int fid)
+    {
+        return objectTypeFromFid(fid) == OBJ_TYPE_TILE
+            ? static_cast<WeaponAnimation>((fid & 0xC000) >> 14)
+            : static_cast<WeaponAnimation>((fid & kWeaponAnimationMask) >> kWeaponAnimationMaskPosition);
+    }
     static constexpr AnimationType animationTypeFromFid(int fid) { return static_cast<AnimationType>((fid & kAnimationTypeMask) >> kAnimationTypeMaskPosition); }
     static constexpr ObjectType objectTypeFromFid(int fid) { return static_cast<ObjectType>((fid & kObjectTypeMask) >> kObjectTypeMaskPosition); }
     static constexpr Rotation rotationFromFid(int fid) { return static_cast<Rotation>((fid & kRotationMask) >> kRotationMaskPosition); }
@@ -292,7 +315,8 @@ private:
         4 bits for object type
         8 bits for animation type
         4 bits for weapon code
-        12 bits for frame ID
+        12 bits for frame ID (14 for tiles, overlapping the weapon code: sfall
+        MoreTiles)
 
         animType doesn't have to be of AnimationType enum only but also HeadAnimation
         weaponAnimation doesn't have to be WeaponAnimation enum only but also Fidget or TileFlags
@@ -303,9 +327,9 @@ private:
             return kEmptyFid;
         }
 
-        assert(frmId <= kMaxFrameId && "FrameId overflow, possible mismatch with Fid!");
+        assert(frmId <= maxFrameIdFor(objectType) && "FrameId overflow, possible mismatch with Fid!");
 
-        return ((rotation << kRotationMaskPosition) & kRotationMask) | (objectType << kObjectTypeMaskPosition) & kObjectTypeMask | ((animType << kAnimationTypeMaskPosition) & kAnimationTypeMask) | ((weaponAnimation << kWeaponAnimationMaskPosition) & kWeaponAnimationMask) | (frmId & kFrameIdMask);
+        return ((rotation << kRotationMaskPosition) & kRotationMask) | (objectType << kObjectTypeMaskPosition) & kObjectTypeMask | ((animType << kAnimationTypeMaskPosition) & kAnimationTypeMask) | ((weaponAnimation << kWeaponAnimationMaskPosition) & kWeaponAnimationMask) | (frmId & frameIdMaskFor(objectType));
     }
 
     static int buildObjectFid(ObjectType objectType, int frmId, AnimationType animType, WeaponAnimation weaponCode, Rotation rotation);
@@ -400,21 +424,93 @@ public:
 
 private:
     static constexpr int kHalfFidMask = 0xFFFF;
-    static constexpr int kFlagsMask = 0xF000;
-    static constexpr int kFlagsPosition = 12;
+    static constexpr int kFlagsMask = 0xC000;
+    static constexpr int kFlagsPosition = 14;
 
-    /* Tile Half FID Structure:
-        12 bits for floor tile frame id
-         4 bits for floor tile flags
+    /* Tile Half FID Structure (sfall MoreTiles, always on):
+        14 bits for floor tile frame id
+         2 bits for floor tile flags
     */
     static constexpr int buildHalfFid(TileFrameId frameId, TileFlags flags)
     {
-        return ((static_cast<int>(frameId) & kFrameIdMask) | ((static_cast<int>(flags) & 0xF) << kFlagsPosition)) & kHalfFidMask;
+        return ((static_cast<int>(frameId) & kTileFrameIdMask) | ((static_cast<int>(flags) & 0x3) << kFlagsPosition)) & kHalfFidMask;
     }
 };
 
 using FloorTileFrmId = HalfTileFrmId<kFloorTileFidShift>;
 using RoofTileFrmId = HalfTileFrmId<kRoofTileFidShift>;
+
+// On disk these bit layouts overlap. Select one for the whole map using its
+// producer's format, independently of the art currently mounted.
+enum class MapTileEncoding {
+    Legacy12 = 12,
+    MoreTiles14 = 14,
+};
+
+// Reserved map header word 43.
+constexpr int kLegacyTilesMapSignature = 0x43455430; // "CET0"
+constexpr int kMoreTilesMapSignature = 0x43455431; // "CET1"
+
+constexpr MapTileEncoding mapTileEncoding(int signature, int configuredBits, MapTileEncoding producer)
+{
+    if (signature == kMoreTilesMapSignature) {
+        return MapTileEncoding::MoreTiles14;
+    }
+    if (signature == kLegacyTilesMapSignature) {
+        return MapTileEncoding::Legacy12;
+    }
+    if (configuredBits == 14) {
+        return MapTileEncoding::MoreTiles14;
+    }
+    return configuredBits == 12 ? MapTileEncoding::Legacy12 : producer;
+}
+
+constexpr int tileHalfFromLegacy(int half)
+{
+    int frameId = half & 0x0FFF;
+    if (frameId == 0x0FFF) {
+        frameId = static_cast<int>(TileFrameId::Last);
+    }
+    return frameId | (((half >> 12) & 3) << 14);
+}
+
+constexpr int decodeMapTileSquare(int square, MapTileEncoding encoding)
+{
+    if (encoding == MapTileEncoding::MoreTiles14) {
+        return square;
+    }
+    unsigned int value = static_cast<unsigned int>(square);
+    unsigned int floor = tileHalfFromLegacy(value & 0xFFFF);
+    unsigned int roof = tileHalfFromLegacy(value >> 16);
+    return static_cast<int>(floor | (roof << 16));
+}
+
+constexpr bool mapTileHalfNeedsMoreTiles(unsigned int half)
+{
+    unsigned int frameId = half & 0x3FFF;
+    return frameId >= 4096 && frameId != static_cast<unsigned int>(TileFrameId::Last);
+}
+
+constexpr bool mapTileSquareNeedsMoreTiles(int square)
+{
+    unsigned int value = static_cast<unsigned int>(square);
+    return mapTileHalfNeedsMoreTiles(value) || mapTileHalfNeedsMoreTiles(value >> 16);
+}
+
+constexpr unsigned int tileHalfToLegacy(unsigned int half)
+{
+    // The empty tile (0x3FFF) becomes the legacy empty tile (0xFFF).
+    return (half & 0xFFF) | ((half >> 2) & 0x3000);
+}
+
+constexpr int encodeMapTileSquare(int square, MapTileEncoding encoding)
+{
+    if (encoding == MapTileEncoding::MoreTiles14) {
+        return square;
+    }
+    unsigned int value = static_cast<unsigned int>(square);
+    return static_cast<int>(tileHalfToLegacy(value) | (tileHalfToLegacy(value >> 16) << 16));
+}
 
 class TileFrmId : public FrmId {
 public:
@@ -446,11 +542,11 @@ public:
     using FrmId::operator!=;
 
 private:
-    /* Tile FID Structure:
-        12 bits for floor tile frame id
-         4 bits for floor tile flags
-        12 bits for roof tile frame id
-         4 bits for roof tile flags
+    /* Tile FID Structure (sfall MoreTiles, always on):
+        14 bits for floor tile frame id
+         2 bits for floor tile flags
+        14 bits for roof tile frame id
+         2 bits for roof tile flags
     */
     static constexpr int buildFid(const FloorTileFrmId& floorFrmId, const RoofTileFrmId& roofFrmId)
     {

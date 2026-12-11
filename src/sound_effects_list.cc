@@ -349,7 +349,7 @@ static int soundEffectsListPopulateFileSizes()
         strcpy(fileName, entry->name);
 
         int fileSize;
-        if (dbGetFileSize(path, &fileSize) != 0) {
+        if (dbGetFileSize(path, &fileSize, FileLookup::PhysicalOnly) != 0) {
             internal_free(path);
             return SFXL_ERR;
         }
@@ -367,7 +367,7 @@ static int soundEffectsListPopulateFileSizes()
             break;
         case 1:
             if (1) {
-                File* stream = fileOpen(path, "rb");
+                File* stream = fileOpen(path, "rb", FileLookup::PhysicalOnly);
                 if (stream == nullptr) {
                     internal_free(path);
                     return 1;

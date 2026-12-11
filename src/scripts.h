@@ -95,6 +95,9 @@ struct DetachedScriptContext {
     DetachedScriptOwnerKind ownerKind = DetachedScriptOwnerKind::GlobalScript;
     int returnValue = 0;
     int fixedParam = 0;
+    // SFALL: how_much of roll_vs_skill / do_check (sfall's stand-in script
+    // for global scripts keeps one too).
+    int howMuch = 0;
 };
 
 typedef struct Script {
@@ -199,6 +202,9 @@ bool scriptDetachedContextRegister(Program* program, DetachedScriptOwnerKind own
 void scriptDetachedContextUnregister(Program* program);
 bool scriptDetachedContextSetFixedParam(Program* program, int fixedParam);
 bool scriptContextResolve(Program* program, ScriptContextRef* out);
+// Where [program]'s rolls keep how_much: its script's, or its detached
+// context's (global scripts); nullptr when it has neither.
+int* scriptContextHowMuch(Program* program);
 bool scriptContextSetOverrideSelf(Program* program, Object* object);
 bool scriptContextConsumeOverrideSelf(Program* program, Object** objectPtr);
 bool scriptContextSetReturnValue(Program* program, int value);
@@ -245,6 +251,7 @@ int _scr_message_free();
 int _scr_game_exit();
 int scriptsEnable();
 int scriptsDisable();
+bool scriptsSetEnabled(bool enabled);
 void _scr_enable_critters();
 void _scr_disable_critters();
 int scriptsSaveGameGlobalVars(File* stream);
