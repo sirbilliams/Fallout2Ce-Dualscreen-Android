@@ -1691,7 +1691,27 @@ int actionExplode(int tile, int elevation, int minDamage, int maxDamage, Object*
         attack->defenderDamage = _compute_explosion_damage(minDamage, maxDamage, critter, &(attack->defenderKnockback));
     }
 
-    _compute_explosion_on_extras(attack, 0, 0, 1);
+    ObjectRef source(sourceObj);
+    ObjectRef liveExplosion(explosion);
+    ObjectRef adjacentRefs[ROTATION_COUNT];
+    for (Rotation rotation = ROTATION_FIRST; rotation < ROTATION_COUNT; rotation++) {
+        adjacentRefs[rotation].reset(adjacentExplosions[rotation]);
+    }
+    bool blastReady = _compute_explosion_on_extras(attack, 0, 0, 1, ExplosionHook::Explode);
+    for (const auto& adjacent : adjacentRefs) {
+        blastReady = blastReady && adjacent.get() != nullptr;
+    }
+    if (!blastReady) {
+        objectDestroy(liveExplosion.get(), nullptr);
+        for (const auto& adjacent : adjacentRefs) {
+            objectDestroy(adjacent.get(), nullptr);
+        }
+        internal_free(attack);
+        gameUiEnable();
+        return -1;
+    }
+    critter = attack->defender;
+    sourceObj = source.get();
 
     for (int index = 0; index < attack->extrasLength; index++) {
         Object* critter = attack->extras[index];

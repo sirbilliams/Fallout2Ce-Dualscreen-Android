@@ -70,6 +70,7 @@ bool touchControlsRightClick(int x, int y);
 
 // Closes radial menu and forgets combat selection.
 void touchControlsReset();
+void touchControlsClearSelection();
 
 // Shows action menu items (`GAME_MOUSE_ACTION_MENU_ITEM_*`) in radial menu
 // around the point and waits for selection. Returns index of the selected

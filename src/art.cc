@@ -15,6 +15,8 @@
 #include "debug.h"
 #include "draw.h"
 #include "game.h"
+#include "hero_appearance.h"
+#include "hero_appearance_rules.h"
 #include "memory.h"
 #include "proto.h"
 #include "settings.h"
@@ -50,6 +52,9 @@ static int artGetDataSize(const Art* art);
 static int paddingForSize(int size);
 static char artGetCritterWeaponCode(WeaponAnimation weaponType);
 static Art* artLock(int fid, CacheEntry** handlePtr);
+// The file of [fid] itself (no alias).
+static char* artBuildOwnPath(int fid, char* path);
+static void artDoubleCritterList();
 
 // A frame is laid out like [ArtFrame header][pixel bytes][padding].
 // These functions return a pointer to the pixel bytes, but must be given a pointer to a frame header,
@@ -280,6 +285,13 @@ int artInit()
     }
 
     fileClose(stream);
+
+    // SFALL: Hero Appearance - entry count + i is the player's own copy of
+    // entry i, named _<name> (his look's files), same alias and run flag.
+    heroAppearanceSetCritterCount(0);
+    if (heroAppearanceEnabled()) {
+        artDoubleCritterList();
+    }
 
     char* tileFileNames = gArtListDescriptions[OBJ_TYPE_TILE].fileNames;
     for (int tileIndex = 0; tileIndex < gArtListDescriptions[OBJ_TYPE_TILE].fileNamesLength; tileIndex++) {
@@ -666,23 +678,51 @@ static char artGetCritterWeaponCode(WeaponAnimation weaponType)
     }
 }
 
+static bool artFileExists(const char* path)
+{
+    int fileSize;
+    return path != nullptr && dbGetFileSize(path, &fileSize) != -1;
+}
+
 // 0x419428
 char* FrmId::buildPath(int fid, char* path)
 {
-    int baseFid = fid;
-    Rotation rotation = rotationFromFid(fid);
+    if (objectTypeFromFid(fid) == OBJ_TYPE_CRITTER) {
+        // SFALL: Hero Appearance - the player's own copy of a critter falls
+        // back to the critter when his look has no such file.
+        int heroCount = heroAppearanceCritterCount();
+        if (heroIsHeroIndex(frameIdFromFid(fid), heroCount)) {
+            if (artFileExists(artBuildOwnPath(fid, path))) {
+                return path;
+            }
+            fid = heroFidDown(fid, heroCount);
+        }
 
-    int aliasFid = buildAliasFid(fid);
-    if (aliasFid != FrmId::kEmptyFid) {
-        baseFid = aliasFid;
+        // SFALL: A critter's own file before its alias (mods give critters
+        // animations the game took from another).
+        int aliasFid = buildAliasFid(fid);
+        if (aliasFid != FrmId::kEmptyFid) {
+            if (artFileExists(artBuildOwnPath(fid, path))) {
+                return path;
+            }
+            fid = aliasFid;
+        }
     }
+
+    return artBuildOwnPath(fid, path);
+}
+
+static char* artBuildOwnPath(int fid, char* path)
+{
+    int baseFid = fid;
+    Rotation rotation = FrmId::rotationFromFidPublic(fid);
 
     *path = '\0';
 
-    int frmId = frameIdFromFid(baseFid);
-    AnimationType animType = animationTypeFromFid(baseFid);
-    WeaponAnimation weaponCode = weaponAnimationFromFid(baseFid);
-    ObjectType objectType = objectTypeFromFid(baseFid);
+    int frmId = FrmId::frameIdFromFidPublic(baseFid);
+    AnimationType animType = FrmId::animationTypeFromFidPublic(baseFid);
+    WeaponAnimation weaponCode = FrmId::weaponAnimationFromFidPublic(baseFid);
+    ObjectType objectType = FrmId::objectTypeFromFidPublic(baseFid);
 
     if (!objectTypeIsValid(objectType)) {
         return nullptr;
@@ -717,6 +757,46 @@ char* FrmId::buildPath(int fid, char* path)
     }
 
     return path;
+}
+
+static void artDoubleCritterList()
+{
+    ArtListDescription* critters = &(gArtListDescriptions[OBJ_TYPE_CRITTER]);
+    int count = critters->fileNamesLength;
+    // FIDs have 12 bits for the entry (sfall: at most 2048 critters).
+    if (count <= 0 || count * 2 > 4096) {
+        debugPrint("HeroAppearance: %d critters, too many for the player's copy\n", count);
+        return;
+    }
+
+    char* names = (char*)internal_realloc(critters->fileNames, ART_NAME_SIZE * count * 2);
+    CritterFrameId* aliases = (CritterFrameId*)internal_realloc(_anon_alias, sizeof(*_anon_alias) * count * 2);
+    int* runs = (int*)internal_realloc(gArtCritterFidShoudRunData, sizeof(*gArtCritterFidShoudRunData) * count * 2);
+    if (names != nullptr) {
+        critters->fileNames = names;
+    }
+    if (aliases != nullptr) {
+        _anon_alias = aliases;
+    }
+    if (runs != nullptr) {
+        gArtCritterFidShoudRunData = runs;
+    }
+    if (names == nullptr || aliases == nullptr || runs == nullptr) {
+        debugPrint("HeroAppearance: out of memory for the player's critter copy\n");
+        return;
+    }
+
+    for (int index = 0; index < count; index++) {
+        char* name = names + ART_NAME_SIZE * (count + index);
+        name[0] = '_';
+        strncpy(name + 1, names + ART_NAME_SIZE * index, ART_NAME_SIZE - 2);
+        name[ART_NAME_SIZE - 1] = '\0';
+        aliases[count + index] = aliases[index];
+        runs[count + index] = runs[index];
+    }
+
+    critters->fileNamesLength = count * 2;
+    heroAppearanceSetCritterCount(count);
 }
 
 // art_read_lst

@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <iterator>
 #include <string>
 #include <utility>
 #include <vector>
@@ -29,6 +30,7 @@
 #include "game_dialog.h"
 #include "game_mouse.h"
 #include "game_sound.h"
+#include "hero_appearance.h"
 #include "input.h"
 #include "interface.h"
 #include "interpreter_extra.h"
@@ -40,6 +42,7 @@
 #include "mouse.h"
 #include "mui.h"
 #include "object.h"
+#include "party_control.h"
 #include "party_member.h"
 #include "perk.h"
 #include "platform_compat.h"
@@ -49,7 +52,10 @@
 #include "reaction.h"
 #include "scripts.h"
 #include "settings.h"
+#include "sfall_config.h"
+#include "sfall_kb_helpers.h"
 #include "sfall_script_hooks.h"
+#include "sfall_simple_patch.h"
 #include "skill.h"
 #include "stat.h"
 #include "svga.h"
@@ -197,7 +203,11 @@ constexpr int kPartySlotImageHeight = 139;
 #define INVENTORY_SLOT_WIDTH_PAD (INVENTORY_SLOT_WIDTH - INVENTORY_SLOT_PADDING * 2)
 #define INVENTORY_SLOT_HEIGHT_PAD (INVENTORY_SLOT_HEIGHT - INVENTORY_SLOT_PADDING * 2)
 
-#define INVENTORY_NORMAL_WINDOW_PC_ROTATION_DELAY (1000U / ROTATION_COUNT)
+// The original's 1000U / ROTATION_COUNT; sfall's [Misc] SpeedInventoryPCRotation.
+unsigned int inventoryPcRotationDelay()
+{
+    return static_cast<unsigned int>(sfallSimplePatchValue(sfallConfigInt(SFALL_CONFIG_MISC_KEY, "SpeedInventoryPCRotation", 166), 166, 0, 1000));
+}
 #define INVENTORY_FRM_COUNT 12
 #define INVENTORY_ROWS 6
 
@@ -1577,6 +1587,18 @@ void inventoryResetDude()
     _inven_pid = ProtoId(CritterProtoTypeId::Dude).pid();
 }
 
+// SFALL: Party control - the critter the inventory screens belong to.
+Object* inventoryGetDude()
+{
+    return _inven_dude;
+}
+
+void inventorySetDude(Object* critter, int pid)
+{
+    _inven_dude = critter;
+    _inven_pid = pid;
+}
+
 int inventoryGetInvenApCost()
 {
     int quickPockets = 0;
@@ -1651,6 +1673,11 @@ FrmId inventoryComputeCritterFrmId(Object* critter, int basePid, Object* rightHa
             && proto->item.type == ITEM_TYPE_WEAPON) {
             animationCode = proto->item.data.weapon.animationCode;
         }
+    }
+
+    // SFALL: Hero Appearance - the player wears his own copy of the art.
+    if (critter == partyControlRealDude()) {
+        inventoryFrameId = static_cast<CritterFrameId>(heroAppearanceFidUp(CritterFrmId(inventoryFrameId).fid()) & 0xFFF);
     }
 
     return CritterFrmId(inventoryFrameId, anim, animationCode, rotation);
@@ -2356,7 +2383,10 @@ static void _exit_inventory(bool shouldEnableIso)
         attackInit(&attack, gDude, nullptr, HIT_MODE_PUNCH, HIT_LOCATION_TORSO);
         attack.attackerFlags = DAM_HIT;
         attack.tile = gDude->tile;
-        _compute_explosion_on_extras(&attack, 0, 0, 1);
+        if (!_compute_explosion_on_extras(&attack, 0, 0, 1)) {
+            _dropped_explosive = false;
+            return;
+        }
 
         Object* watcher = nullptr;
         for (int index = 0; index < attack.extrasLength; index++) {
@@ -2699,7 +2729,7 @@ static void _display_body(const FrmId& frmId, int inventoryWindowType)
         return;
     }
 
-    if (getTicksSince(gInventoryWindowDudeRotationTimestamp) < INVENTORY_NORMAL_WINDOW_PC_ROTATION_DELAY) {
+    if (getTicksSince(gInventoryWindowDudeRotationTimestamp) < inventoryPcRotationDelay()) {
         return;
     }
 
@@ -3345,7 +3375,13 @@ static void _switch_hand(Object* sourceItem, Object** targetSlot, Object** sourc
     HookInventoryMoveType targetSlotType = targetSlot == &gInventoryLeftHandItem
         ? HOOK_INVENTORYMOVE_LEFT_HAND
         : HOOK_INVENTORYMOVE_RIGHT_HAND;
-    if (!scriptHooks_InventoryMove(targetSlotType, sourceItem, *targetSlot)) {
+    bool moveAllowed = scriptHooks_InventoryMove(targetSlotType, sourceItem, *targetSlot);
+    // SFALL: Not a weapon the critter's look has no art for.
+    if (!partyControlCanHold(gInventoryWindowDudeFrmId.fid(), sourceItem)) {
+        partyControlShowCantDoThat();
+        return;
+    }
+    if (!moveAllowed) {
         return;
     }
 
@@ -3437,7 +3473,7 @@ void adjustCritterStatsOnArmorChange(Object* critter, Object* oldArmor, Object* 
 // 0x4716E8 adjust_fid
 static void _adjust_fid()
 {
-    const FrmId frmId = inventoryComputeCritterFrmId(_inven_dude,
+    FrmId frmId = inventoryComputeCritterFrmId(_inven_dude,
         _inven_pid,
         gInventoryRightHandItem,
         gInventoryLeftHandItem,
@@ -3445,6 +3481,10 @@ static void _adjust_fid()
         interfaceGetCurrentHand(),
         ANIM_STAND,
         ROTATION_NE);
+    // SFALL: Party control - a controlled critter in its current look.
+    if (partyControlIsNpcControlled() && FrmId(_inven_dude).objectType() == OBJ_TYPE_CRITTER) {
+        frmId = CritterFrmId(FrmId(_inven_dude).frameId<CritterFrameId>(), ANIM_STAND, frmId.weaponAnimation(), ROTATION_NE);
+    }
     gInventoryWindowDudeFrmId = scriptHooks_AdjustFid(frmId, frmId);
 
     // CE: The mobile UI shows the critter inside open containers too.
@@ -5247,6 +5287,125 @@ void inventorySetBodyRotation(int rotation)
     gInventoryWindowDudeRotation = static_cast<Rotation>(((rotation % ROTATION_COUNT) + ROTATION_COUNT) % ROTATION_COUNT);
 }
 
+int inventoryBagDepth()
+{
+    return _curr_stack;
+}
+
+int inventoryTargetBagDepth()
+{
+    return _target_curr_stack;
+}
+
+int inventoryGetBodyFid()
+{
+    return gInventoryWindowDudeFrmId.fid();
+}
+
+void inventorySetBodyFid(int fid)
+{
+    gInventoryWindowDudeFrmId = FrmId(fid);
+}
+
+int inventoryGetBodyRotation()
+{
+    return gInventoryWindowDudeRotation;
+}
+
+bool inventoryTransactionActive()
+{
+    InventoryWindowType type;
+    return _inven_is_initialized || inventoryGetCurrentWindowType(&type);
+}
+
+static bool inventoryContainsItem(const Object* owner, const Object* item)
+{
+    if (item == nullptr) {
+        return false;
+    }
+    const auto& inventory = owner->data.inventory;
+    for (int index = 0; index < inventory.length; index++) {
+        if (inventory.items[index].item == item) {
+            return true;
+        }
+    }
+    return false;
+}
+
+int inventoryGetCurrentSize(Object* object)
+{
+    int size = containerGetTotalSize(object);
+    if (!_inven_is_initialized || object == nullptr) {
+        return size;
+    }
+
+    Object* left = nullptr;
+    Object* right = nullptr;
+    Object* armor = nullptr;
+    if (object == _stack[0]) {
+        left = gInventoryLeftHandItem;
+        right = gInventoryRightHandItem;
+        armor = gInventoryArmor;
+    } else if (object == partyBaseTarget && partyTargetEquipped != nullptr) {
+        left = partyTargetEquipped->leftHand;
+        right = partyTargetEquipped->rightHand;
+        armor = partyTargetEquipped->armor;
+    }
+    for (Object* item : { left, right != left ? right : nullptr, armor }) {
+        if (item != nullptr && !inventoryContainsItem(object, item)) {
+            size += itemGetSize(item);
+        }
+    }
+    return size;
+}
+
+static bool inventoryStackIsLive(Object* const* stack, int depth)
+{
+    if (depth < 0 || depth >= static_cast<int>(std::size(_stack)) || !objectIsOnMap(stack[0], true)) {
+        return false;
+    }
+    for (int index = 1; index <= depth; index++) {
+        if (!inventoryContainsItem(stack[index - 1], stack[index])) {
+            return false;
+        }
+    }
+    return true;
+}
+
+static bool inventoryCanDispatchOffset(int requestedType, bool needsTarget)
+{
+    InventoryWindowType type;
+    if (!_inven_is_initialized || !inventoryGetCurrentWindowType(&type)
+        || type != requestedType || !inventoryHasWindow()
+        || !inventoryStackIsLive(_stack, _curr_stack)) {
+        return false;
+    }
+    if (type == INVENTORY_WINDOW_TYPE_TRADE && windowGetWindow(gInventoryBarterBackgroundWindow) == nullptr) {
+        return false;
+    }
+    if (needsTarget || type == INVENTORY_WINDOW_TYPE_TRADE || type == INVENTORY_WINDOW_TYPE_LOOT) {
+        return (type == INVENTORY_WINDOW_TYPE_TRADE || type == INVENTORY_WINDOW_TYPE_LOOT)
+            && inventoryStackIsLive(_target_stack, _target_curr_stack);
+    }
+    return true;
+}
+
+void inventoryContainerExit(int keyCode, int inventoryWindowType)
+{
+    if ((keyCode == 2500 || keyCode == 2501)
+        && inventoryCanDispatchOffset(inventoryWindowType, keyCode == 2501)) {
+        _container_exit(keyCode, inventoryWindowType);
+    }
+}
+
+void inventoryDisplayBody(int fid, int inventoryWindowType)
+{
+    FrmId frame(fid);
+    if (inventoryCanDispatchOffset(inventoryWindowType, frame.valid())) {
+        _display_body(frame, inventoryWindowType);
+    }
+}
+
 void inventoryQueueAction(const InventoryAction& action)
 {
     gInventoryActions.push_back(action);
@@ -6792,7 +6951,19 @@ static int barterAttemptTransaction(Object* dude, Object* offerTable, Object* np
         if (offerTable->data.inventory.length == 0) {
             badOffer = true;
         } else {
-            if (itemIsQueued(offerTable)) {
+            if (sfallConfigInt(SFALL_CONFIG_MISC_KEY, "CanSellUsedGeiger", 0) != 0) {
+                // SFALL: Active geiger counters and stealth boys on offer
+                // are turned off (and sold); anything else in use can't be.
+                Object* queued;
+                while ((queued = itemFindQueued(offerTable)) != nullptr) {
+                    ProtoId queuedProtoId = ProtoId(queued);
+                    if ((queuedProtoId != ItemProtoTypeId::ActivatedGeigerCounter && queuedProtoId != ItemProtoTypeId::ActivatedStealthBoy)
+                        || miscItemTurnOff(queued) == -1) {
+                        badOffer = true;
+                        break;
+                    }
+                }
+            } else if (itemIsQueued(offerTable)) {
                 if (ProtoId(offerTable) != ItemProtoTypeId::GeigerCounter || miscItemTurnOff(offerTable) == -1) {
                     badOffer = true;
                 }
@@ -7114,10 +7285,16 @@ static void barterDisplayTables(int win, Object* leftTable, Object* rightTable, 
     fontSetCurrent(oldFont);
 }
 
+// Moving a whole stack without the "Move Items" window: Ctrl (CE), or
+// sfall's ddraw.ini [Input] ItemFastMoveKey (a DirectX scancode, 0 - none).
 static bool _ctrl_pressed()
 {
     const Uint8* keyboardState = SDL_GetKeyboardState(nullptr);
-    return keyboardState[SDL_SCANCODE_LCTRL] || keyboardState[SDL_SCANCODE_RCTRL];
+    if (keyboardState[SDL_SCANCODE_LCTRL] || keyboardState[SDL_SCANCODE_RCTRL]) {
+        return true;
+    }
+    int fastMoveKey = sfallConfigInt("Input", "ItemFastMoveKey", 0);
+    return fastMoveKey > 0 && sfall_kb_is_key_pressed(fastMoveKey);
 }
 
 namespace {

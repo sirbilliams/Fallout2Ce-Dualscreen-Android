@@ -1,4 +1,5 @@
 #include "loadsave.h"
+#include "party_control.h"
 #include "suspend_gate.h"
 
 #include <assert.h>
@@ -40,6 +41,7 @@
 #include "game_movie.h"
 #include "game_sound.h"
 #include "geometry.h"
+#include "hero_appearance.h"
 #include "input.h"
 #include "interface.h"
 #include "item.h"
@@ -69,7 +71,9 @@
 #include "scripts.h"
 #include "settings.h"
 #include "sfall_callbacks.h"
+#include "sfall_config.h"
 #include "sfall_ext.h"
+#include "sfall_filesystem.h"
 #include "sfall_global_scripts.h"
 #include "sfall_global_vars.h"
 #include "skill.h"
@@ -626,6 +630,10 @@ void _ResetLoadSave()
 
 bool lsgCanSuspendSave()
 {
+    if (!lsgCombatSaveAllowed(false)) {
+        return false;
+    }
+
     // Ordinary saves are reached through game input, after the combat loop's
     // animation wait. System events also arrive inside nested modal loops,
     // and at the title screen or while a map loads, where the engine holds a
@@ -677,7 +685,7 @@ int lsgSaveGameToSlot(int slot, const char* description)
 {
     ScopedGameMode gm(GameMode::kSaveGame);
 
-    if (slot < 0 || slot >= saveLoadTotalSlots) {
+    if (partyControlIsNpcControlled() || slot < 0 || slot >= saveLoadTotalSlots) {
         return -1;
     }
 
@@ -768,8 +776,33 @@ static int lsgNextQuickSaveSlot()
 
 // SaveGame
 // 0x47B88C
+// An explicit SaveInCombatFix of 1 allows a save at the start of the
+// player's turn. A value of 2 disables combat saves entirely.
+bool lsgCombatSaveAllowed(bool notify)
+{
+    if (!partyControlIsNpcControlled()) {
+        int fix = sfallConfigInt(SFALL_CONFIG_MISC_KEY, "SaveInCombatFix", 0);
+        if (!isInCombat() || fix < 1 || fix > 2) {
+            return true;
+        }
+        if (fix == 1 && gDude != nullptr && _combat_whose_turn() == gDude
+            && gDude->data.critter.combat.ap == critterGetStat(gDude, STAT_MAXIMUM_ACTION_POINTS)
+            && _combat_free_move == perkGetRank(gDude, PERK_BONUS_MOVE) * 2) {
+            return true;
+        }
+    }
+    if (notify) {
+        displayMonitorAddMessage(muiText(1308, "Cannot save at this time."));
+    }
+    return false;
+}
+
 int lsgSaveGame(int mode)
 {
+    if (!lsgCombatSaveAllowed()) {
+        return -1;
+    }
+
     ScopedGameMode gm(GameMode::kSaveGame);
 
     MessageListItem messageListItem;
@@ -2151,6 +2184,10 @@ EM_ASYNC_JS(void, do_save_idbfs_loadsave, (), {
 // interrupted write leaves the slot's previous save (save_catalog.h).
 static int lsgPerformSaveGame()
 {
+    if (!lsgCombatSaveAllowed()) {
+        return -1;
+    }
+
     char title[32];
     snprintf(title, sizeof(title), "saving to slot %d", _slot_cursor + 1);
     actionLogState(title);
@@ -2280,6 +2317,13 @@ static int lsgWriteGameFiles()
         return -1;
     }
 
+    // SFALL: Save sfallfs.sav.
+    snprintf(_gmpath, sizeof(_gmpath), "%s\\%s%.2d\\", gSaveFilesPath.c_str(), "SLOT", _slot_cursor + 1);
+    strcat(_gmpath, "sfallfs.sav");
+    if (!sfallFileSystemSave(_gmpath)) {
+        return -1;
+    }
+
     char ceSavePath[COMPAT_MAX_PATH];
     snprintf(ceSavePath, sizeof(ceSavePath), "%s\\SAVEGAME\\SLOT%.2d\\ce.sav", gSaveRoot.c_str(), _slot_cursor + 1);
     if (!ceSaveGameData(ceSavePath, gSuspendSaveInProgress)) {
@@ -2336,6 +2380,8 @@ static int lsgLoadGameInSlot(int slot)
         gameMouseSetCursor(MOUSE_CURSOR_WAIT_PLANET);
     }
 
+    heroAppearanceClear();
+
     // SFALL: Call "before start" event
     sfallOnBeforeGameStart();
 
@@ -2386,21 +2432,23 @@ static int lsgLoadGameInSlot(int slot)
     debugPrint("LOADSAVE: Total load data read: %ld bytes.\n", fileTell(_flptr));
     fileClose(_flptr);
 
+    char ceSavePath[COMPAT_MAX_PATH];
+    snprintf(ceSavePath, sizeof(ceSavePath), "%s\\SAVEGAME\\SLOT%.2d\\ce.sav", gSaveRoot.c_str(), _slot_cursor + 1);
+
     // SFALL: Load sfallgv.sav.
     snprintf(_gmpath, sizeof(_gmpath), "%s\\%s%.2d\\", gSaveFilesPath.c_str(), "SLOT", _slot_cursor + 1);
     strcat(_gmpath, "sfallgv.sav");
 
-    _flptr = fileOpen(_gmpath, "rb");
+    _flptr = fileOpen(_gmpath, "rb", FileLookup::PhysicalOnly);
     if (_flptr != nullptr) {
-        bool loaded = sfallLoadGameData(_flptr);
-        fileClose(_flptr);
-        if (!loaded) {
+        bool loaded = sfallLoadGameData(_flptr, ceUsesLegacySfallObjectId(ceSavePath));
+        if (fileClose(_flptr) != 0 || !loaded) {
+            gameReset();
+            _loadingGame = false;
             return -1;
         }
     }
 
-    char ceSavePath[COMPAT_MAX_PATH];
-    snprintf(ceSavePath, sizeof(ceSavePath), "%s\\SAVEGAME\\SLOT%.2d\\ce.sav", gSaveRoot.c_str(), _slot_cursor + 1);
     ceLoadGameData(ceSavePath);
 
     snprintf(_str, sizeof(_str), "%s\\", "MAPS");
@@ -2419,6 +2467,9 @@ static int lsgLoadGameInSlot(int slot)
     }
 
     _loadingGame = false;
+
+    // SFALL: Hero Appearance - the saved look.
+    heroAppearanceOnGameStarted(false);
 
     // SFALL: Start global scripts.
     sfall_gl_scr_exec_start_proc();
@@ -2832,11 +2883,10 @@ int lsgFindFreeManualSlot()
 
 int lsgMobileSaveGame(int slot, const char* description)
 {
-    ScopedGameMode gm(GameMode::kSaveGame);
-
-    if (slot < 0 || slot >= saveLoadTotalSlots) {
+    if (slot < 0 || slot >= saveLoadTotalSlots || !lsgCombatSaveAllowed()) {
         return -1;
     }
+    ScopedGameMode gm(GameMode::kSaveGame);
 
     _ls_error_code = 0;
     loadSaveUpdatePaths();
@@ -3596,6 +3646,14 @@ static int _DummyFunc(File* stream)
 static int _PrepLoad(File* stream)
 {
     gameReset();
+
+    // SFALL: Load sfallfs.sav (before the map and protos are read).
+    char sfallFsPath[COMPAT_MAX_PATH];
+    snprintf(sfallFsPath, sizeof(sfallFsPath), "%s\\SLOT%.2d\\sfallfs.sav", gSaveFilesPath.c_str(), _slot_cursor + 1);
+    sfallFileSystemLoad(sfallFsPath);
+    char slotDir[COMPAT_MAX_PATH];
+    snprintf(slotDir, sizeof(slotDir), "%s\\SAVEGAME\\SLOT%.2d\\", gSaveRoot.c_str(), _slot_cursor + 1);
+    ceLoadMapTileEncoding(slotDir);
     gameMouseSetCursor(MOUSE_CURSOR_WAIT_PLANET);
     gMapHeader.name[0] = '\0';
     gameTimeSetTime(_LSData[_slot_cursor].gameTime);

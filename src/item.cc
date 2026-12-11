@@ -160,6 +160,19 @@ static DrugDescription gDrugDescriptions[ADDICTION_COUNT] = {
     { ProtoId(ItemProtoTypeId::DeckOfTragicCards).pid(), GVAR_ADDICT_TRAGIC, 0 },
 };
 
+// SFALL: Party control - the addiction globals are the controlled
+// critter's while it is.
+int drugGetAddictionCount()
+{
+    return ADDICTION_COUNT;
+}
+
+void drugGetAddiction(int index, int* pid, int* gvar)
+{
+    *pid = gDrugDescriptions[index].drugPid;
+    *gvar = gDrugDescriptions[index].gvar;
+}
+
 // 0x519238 name_item
 static char* _name_item = _aItem_1;
 
@@ -1123,6 +1136,35 @@ int itemGetQuantity(Object* obj, Object* item)
 // Returns true if [obj] posesses an item with 0x2000 flag.
 //
 // 0x4780E4
+// The first item with the 0x2000 flag: [obj] itself or one it carries.
+Object* itemFindQueued(Object* obj)
+{
+    if (obj == nullptr) {
+        return nullptr;
+    }
+
+    if ((obj->flags & OBJECT_QUEUED) != OBJECT_NONE) {
+        return obj;
+    }
+
+    Inventory* inventory = &(obj->data.inventory);
+    for (int index = 0; index < inventory->length; index++) {
+        Object* item = inventory->items[index].item;
+        if ((item->flags & OBJECT_QUEUED) != OBJECT_NONE) {
+            return item;
+        }
+
+        if (itemGetType(item) == ITEM_TYPE_CONTAINER) {
+            Object* found = itemFindQueued(item);
+            if (found != nullptr) {
+                return found;
+            }
+        }
+    }
+
+    return nullptr;
+}
+
 int itemIsQueued(Object* obj)
 {
     if (obj == nullptr) {
@@ -2435,8 +2477,10 @@ UseItemResultCode miscItemUseCharged(Object* critter, Object* miscItem)
             miscItemTurnOn(miscItem);
         }
     } else if (miscItemProtoId == ItemProtoTypeId::MotionSensor) {
+        // SFALL: MotionScannerFlags 2 - no charges needed.
+        bool chargesNeeded = (sfallConfigInt(SFALL_CONFIG_MISC_KEY, "MotionScannerFlags", 0) & 2) == 0;
         // NOTE: Uninline.
-        if (miscItemConsumeCharge(miscItem) == 0) {
+        if (!chargesNeeded || miscItemConsumeCharge(miscItem) == 0) {
             automapShow(true, true);
         } else {
             MessageListItem messageListItem;
@@ -2594,6 +2638,11 @@ int miscItemTurnOn(Object* item)
 int miscItemTurnOff(Object* item)
 {
     Object* owner = objectGetOwner(item);
+
+    // SFALL: CanSellUsedGeiger - the item isn't "in use" any more.
+    if (sfallConfigInt(SFALL_CONFIG_MISC_KEY, "CanSellUsedGeiger", 0) != 0) {
+        item->flags &= ~OBJECT_QUEUED;
+    }
 
     queueRemoveEventsByType(item, EVENT_TYPE_ITEM_TRICKLE);
 

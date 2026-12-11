@@ -3,119 +3,106 @@
 #include <stdio.h>
 #include <string.h>
 
+#include <memory>
 #include <string>
 #include <vector>
 
 #include "art.h"
+#include "config.h"
 #include "db.h"
+#include "debug.h"
+#include "game_asset_path.h"
 #include "platform_compat.h"
+#include "sfall_config.h"
+#include "sfall_vfs.h"
 
 namespace fallout {
 
-typedef struct SfallFileSystemAlias {
-    bool active;
-    std::string path;
-    std::string source;
-    std::string normalizedPath;
-} SfallFileSystemAlias;
+// Names already logged as served (once each).
+static std::vector<std::string> served;
 
-static std::vector<SfallFileSystemAlias> aliases;
-
-static std::string normalizePath(const char* path)
+bool sfallFileSystemOverride()
 {
-    std::string normalized = path != nullptr ? path : "";
-    for (char& ch : normalized) {
-        if (ch == '/') {
-            ch = '\\';
-        } else if (ch >= 'A' && ch <= 'Z') {
-            ch = static_cast<char>(ch - 'A' + 'a');
+    // ddraw.ini [Misc] UseFileSystemOverride, as sfall reads it at start.
+    static int enabled = -1;
+    if (enabled == -1) {
+        if (!gSfallConfigInitialized) {
+            return false;
         }
+        int value = 0;
+        configGetInt(&gSfallConfig, SFALL_CONFIG_MISC_KEY, "UseFileSystemOverride", &value);
+        enabled = value != 0 ? 1 : 0;
     }
-    return normalized;
+    return enabled == 1;
 }
 
-static bool isSoundEffectsPath(const std::string& normalizedPath)
-{
-    return normalizedPath.rfind("sound\\sfx\\", 0) == 0;
-}
-
-static int findAliasIndex(const char* path)
+int sfallFileSystemCreate(const char* path, int size)
 {
     if (path == nullptr || path[0] == '\0') {
         return -1;
     }
-
-    std::string normalized = normalizePath(path);
-    for (size_t index = 0; index < aliases.size(); index++) {
-        if (aliases[index].active && aliases[index].normalizedPath == normalized) {
-            return static_cast<int>(index);
-        }
-    }
-
-    return -1;
+    return sfallVfsCreate(path, size);
 }
 
 int sfallFileSystemCopy(const char* path, const char* source)
 {
-    if (path == nullptr || path[0] == '\0' || source == nullptr || source[0] == '\0') {
+    std::string normalized = normalizeGameAssetPath(path != nullptr ? path : "");
+    std::string normalizedSource = normalizeGameAssetPath(source != nullptr ? source : "");
+    if (normalized.empty() || normalized.size() >= 128 || normalizedSource.empty()) {
         return -1;
     }
 
-    int existingIndex = findAliasIndex(path);
-    if (existingIndex != -1) {
-        return existingIndex;
-    }
-
-    int fileSize = 0;
-    if (dbGetFileSize(source, &fileSize) != 0) {
-        return -1;
-    }
-
-    SfallFileSystemAlias alias;
-    alias.active = true;
-    alias.path = path;
-    alias.source = normalizePath(source);
-    alias.normalizedPath = normalizePath(path);
-
-    for (size_t index = 0; index < aliases.size(); index++) {
-        if (!aliases[index].active) {
-            aliases[index] = alias;
+    int existing = sfallVfsFind(path);
+    if (existing != -1) {
+        if (sfallVfsRestoreSource(existing, normalizedSource.c_str())) {
             artCacheFlush();
-            return static_cast<int>(index);
         }
+        return existing;
     }
 
-    aliases.push_back(alias);
+    File* stream = fileOpen(normalizedSource.c_str(), "rb");
+    if (stream == nullptr) {
+        return -1;
+    }
+    long size = xfileGetSize(stream);
+    if (size < 0 || size > kSfallVfsMaxSize) {
+        fileClose(stream);
+        return -1;
+    }
+    std::vector<unsigned char> data(size);
+    bool read = size == 0 || fileRead(data.data(), 1, size, stream) == static_cast<size_t>(size);
+    fileClose(stream);
+    if (!read) {
+        return -1;
+    }
+
+    int id = sfallVfsAdd(path, data.data(), size, normalizedSource.c_str());
+    // The game reads the file anew.
     artCacheFlush();
-    return static_cast<int>(aliases.size() - 1);
+    return id;
 }
 
 int sfallFileSystemFind(const char* path)
 {
-    return findAliasIndex(path);
+    return sfallVfsFind(path);
 }
 
 void sfallFileSystemDelete(int id)
 {
-    if (id < 0 || id >= static_cast<int>(aliases.size()) || !aliases[id].active) {
-        return;
+    if (sfallVfsDelete(id)) {
+        artCacheFlush();
     }
-
-    aliases[id].active = false;
-    aliases[id].path.clear();
-    aliases[id].source.clear();
-    aliases[id].normalizedPath.clear();
-    artCacheFlush();
 }
 
 void sfallFileSystemReset()
 {
-    if (aliases.empty()) {
-        return;
+    // Art read from virtual files is read anew (only then: a flush costs).
+    bool hadFiles = !sfallVfsEmpty();
+    sfallVfsReset();
+    served.clear();
+    if (hadFiles) {
+        artCacheFlush();
     }
-
-    aliases.clear();
-    artCacheFlush();
 }
 
 bool sfallFileSystemResolveAlias(const char* path, char* resolvedPath, size_t resolvedPathSize)
@@ -124,18 +111,84 @@ bool sfallFileSystemResolveAlias(const char* path, char* resolvedPath, size_t re
         return false;
     }
 
-    std::string normalized = normalizePath(path);
-    if (isSoundEffectsPath(normalized)) {
+    std::string normalized = normalizeGameAssetPath(path);
+    if (normalized.empty()) {
         return false;
     }
 
-    int aliasIndex = findAliasIndex(path);
-    if (aliasIndex == -1 || aliases[aliasIndex].source == path) {
+    int id = sfallVfsFind(path);
+    const char* source = sfallVfsSource(id);
+    if (source == nullptr || source == normalized) {
         return false;
     }
 
-    int written = snprintf(resolvedPath, resolvedPathSize, "%s", aliases[aliasIndex].source.c_str());
+    // With the override the copy itself is read (sfallFileSystemOpen).
+    if (sfallFileSystemOverride()) {
+        return false;
+    }
+
+    int written = snprintf(resolvedPath, resolvedPathSize, "%s", source);
     return written >= 0 && static_cast<size_t>(written) < resolvedPathSize;
+}
+
+std::shared_ptr<std::vector<unsigned char>> sfallFileSystemOpen(const char* path)
+{
+    if (path == nullptr) {
+        return nullptr;
+    }
+    std::shared_ptr<std::vector<unsigned char>> data = sfallVfsData(path);
+    if (data != nullptr && !sfallFileSystemOverride()) {
+        return nullptr;
+    }
+    if (data != nullptr) {
+        std::string normalized = normalizeGameAssetPath(path);
+        bool logged = false;
+        for (const std::string& name : served) {
+            if (name == normalized) {
+                logged = true;
+                break;
+            }
+        }
+        if (!logged) {
+            served.push_back(normalized);
+            debugPrint("sfall vfs: serving %s\n", path);
+        }
+    }
+    return data;
+}
+
+bool sfallFileSystemSave(const char* path)
+{
+    std::vector<unsigned char> data = sfallVfsSerialize();
+    if (data.empty()) {
+        return false;
+    }
+    File* stream = fileOpen(path, "wb");
+    if (stream == nullptr) {
+        return false;
+    }
+    bool written = fileWrite(data.data(), 1, data.size(), stream) == data.size();
+    return fileClose(stream) == 0 && written;
+}
+
+void sfallFileSystemLoad(const char* path)
+{
+    File* stream = fileOpen(path, "rb", FileLookup::PhysicalOnly);
+    if (stream == nullptr) {
+        return;
+    }
+    long size = xfileGetSize(stream);
+    bool validSize = size >= 4 && static_cast<size_t>(size) <= kSfallVfsMaxSidecarSize;
+    std::vector<unsigned char> data(validSize ? size : 0);
+    bool read = validSize && fileRead(data.data(), 1, data.size(), stream) == data.size();
+
+    if (fileClose(stream) != 0 || !read || !sfallVfsDeserialize(data.data(), data.size())) {
+        debugPrint("LOADSAVE (SFALL): ** sfallfs.sav is damaged **\n");
+        return;
+    }
+    if (!sfallVfsEmpty()) {
+        artCacheFlush();
+    }
 }
 
 } // namespace fallout

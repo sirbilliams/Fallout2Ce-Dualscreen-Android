@@ -185,6 +185,8 @@ set(FALLOUT_ENGINE_SOURCES
     "src/lips.cc"
     "src/lips.h"
     "src/loadsave.cc"
+    "src/mod_compat.cc"
+    "src/mod_compat.h"
     "src/mod_list.cc"
     "src/mod_profiles.cc"
     "src/save_catalog.cc"
@@ -227,6 +229,8 @@ set(FALLOUT_ENGINE_SOURCES
     "src/obj_types.h"
     "src/object.cc"
     "src/object.h"
+    "src/mp3_decode.cc"
+    "src/mp3_decode.h"
     "src/ogg_decoder.cc"
     "src/ogg_decoder.h"
     "src/opcode_context.cc"
@@ -239,6 +243,10 @@ set(FALLOUT_ENGINE_SOURCES
     "src/options_settings_model.h"
     "src/palette.cc"
     "src/palette.h"
+    "src/party_control.cc"
+    "src/party_order_attack.cc"
+    "src/party_order_attack.h"
+    "src/party_control.h"
     "src/party_member.cc"
     "src/party_member.h"
     "src/pcx.cc"
@@ -358,6 +366,32 @@ set(FALLOUT_PLATFORM_SOURCES
     "src/sfall_object_name.cc"
     "src/sfall_object_name.h"
     "src/sfall_opcodes.cc"
+    "src/sfall_memory.cc"
+    "src/sfall_memory.h"
+    "src/sfall_memory_map.cc"
+    "src/sfall_memory_map.h"
+    "src/sfall_simple_patch.h"
+    "src/sfall_sound_alternative.cc"
+    "src/sfall_translate.cc"
+    "src/sfall_translate.h"
+    "src/sfall_translate_game.cc"
+    "src/sfall_sound_alternative.h"
+    "src/sfall_stubs.cc"
+    "src/sfall_vfs.cc"
+    "src/sfall_vfs.h"
+    "src/sfall_perks.cc"
+    "src/sfall_perks.h"
+    "src/sfall_global_script_list.cc"
+    "src/sfall_global_script_list.h"
+    "src/hero_appearance_rules.cc"
+    "src/hero_appearance_rules.h"
+    "src/hero_appearance.cc"
+    "src/hero_appearance.h"
+    "src/xfile_memory.cc"
+    "src/xfile_memory.h"
+    "src/scan_unimplemented_settings.cc"
+    "src/scan_unimplemented_settings.h"
+    "src/sfall_stubs.h"
     "src/sfall_opcodes.h"
     "src/sfall_script_hooks.cc"
     "src/script_sound.cc"
@@ -458,6 +492,7 @@ target_sources(${EXECUTABLE_NAME} PUBLIC ${FALLOUT_PLATFORM_SOURCES})
 
 target_include_directories(${EXECUTABLE_NAME} PUBLIC "third_party/lodepng")
 target_include_directories(${EXECUTABLE_NAME} PRIVATE "third_party/stb")
+target_include_directories(${EXECUTABLE_NAME} PRIVATE "third_party/dr_mp3")
 
 set(FALLOUT_HAVE_STB_VORBIS OFF)
 if(FALLOUT_AUDIO_OGG)
@@ -889,6 +924,7 @@ if((NOT ANDROID) AND (NOT IOS) AND (NOT CMAKE_SYSTEM_NAME MATCHES "Emscripten"))
 
     target_include_directories(mapper-ce PUBLIC "third_party/lodepng")
     target_include_directories(mapper-ce PRIVATE "third_party/stb")
+    target_include_directories(mapper-ce PRIVATE "third_party/dr_mp3")
     target_include_directories(mapper-ce PRIVATE "src")
     target_include_directories(mapper-ce PRIVATE ${ZLIB_INCLUDE_DIRS})
     target_include_directories(mapper-ce PRIVATE ${SDL2_INCLUDE_DIRS})
@@ -989,6 +1025,7 @@ if(UNIX AND NOT ANDROID AND NOT IOS AND NOT CMAKE_SYSTEM_NAME MATCHES "Emscripte
     ce_add_test(game_catalog_test "src/game_catalog.cc" "src/save_storage.cc")
     ce_add_test(suspend_gate_test)
     ce_add_test(sound_tempo_test "src/sound_tempo.cc")
+    ce_add_test(mod_compat_test "src/mod_compat.cc")
     ce_add_test(mod_list_test "src/mod_list.cc" "src/mod_profiles.cc")
     target_include_directories(mod_list_test PRIVATE ${SDL2_INCLUDE_DIRS} ${ZLIB_INCLUDE_DIRS})
     target_link_libraries(mod_list_test ${SDL2_LIBRARIES})
@@ -997,7 +1034,61 @@ if(UNIX AND NOT ANDROID AND NOT IOS AND NOT CMAKE_SYSTEM_NAME MATCHES "Emscripte
     target_include_directories(touch_gesture_test PRIVATE ${SDL2_INCLUDE_DIRS} ${ZLIB_INCLUDE_DIRS})
     # SDL headers also come with the SDL target when the include variable is empty.
     target_link_libraries(touch_gesture_test ${SDL2_LIBRARIES})
-    ce_add_test(sfall_arrays_test "src/sfall_arrays.cc" "src/sfall_global_vars.cc" "src/sfall_ext.cc")
+    ce_add_test(sfall_stubs_test "src/sfall_stubs.cc")
+    ce_add_test(sfall_vfs_test "src/sfall_vfs.cc")
+    ce_add_test(xfile_memory_test "src/xfile_memory.cc")
+    ce_add_test(sfall_perks_test "src/sfall_perks.cc")
+    ce_add_test(sfall_global_script_list_test "src/sfall_global_script_list.cc")
+    ce_add_test(hero_appearance_rules_test "src/hero_appearance_rules.cc")
+    ce_add_test(sfall_memory_map_test "src/sfall_memory_map.cc")
+    ce_add_test(sfall_sound_alternative_test "src/sfall_sound_alternative.cc")
+    ce_add_test(sfall_translate_test "src/sfall_translate.cc")
+    ce_add_test(tile_fid_test)
+    target_include_directories(tile_fid_test PRIVATE ${SDL2_INCLUDE_DIRS})
+    ce_add_test(mp3_decode_test "src/mp3_decode.cc")
+    target_include_directories(mp3_decode_test PRIVATE "third_party/dr_mp3")
+    target_compile_definitions(mp3_decode_test PRIVATE MP3_FIXTURE_DIR="${CMAKE_SOURCE_DIR}/tests/fixtures/audio")
+    ce_add_test(scan_settings_test "src/scan_unimplemented_settings.cc")
+    ce_add_test(sfall_arrays_test "src/sfall_arrays.cc" "src/sfall_global_vars.cc" "src/sfall_ext.cc" "src/sfall_perks.cc")
+
+    # The scanner over synthetic fixtures (tests/fixtures/scan), folder mode.
+    set(CE_SCAN_CHECK sh "${CMAKE_SOURCE_DIR}/tests/scan_fixture_check.sh" "$<TARGET_FILE:fallout2-ce>")
+    add_test(NAME scan_folder_reports_gap
+        COMMAND ${CE_SCAN_CHECK} "${CMAKE_SOURCE_DIR}/tests/fixtures/scan/gap" 3 "OPCODE set_selectable_perk" "missing[.]dat")
+    add_test(NAME scan_folder_reports_metarule
+        COMMAND ${CE_SCAN_CHECK} "${CMAKE_SOURCE_DIR}/tests/fixtures/scan/gap" 3 "METARULE add_trait")
+    add_test(NAME scan_folder_reports_setting
+        COMMAND ${CE_SCAN_CHECK} "${CMAKE_SOURCE_DIR}/tests/fixtures/scan/gap" 3 "SETTING ddraw.ini .Misc. AlwaysReloadMsgs=1 .missing." "SingleCore|TimeLimit")
+    add_test(NAME scan_folder_reports_unplayable_sound
+        COMMAND ${CE_SCAN_CHECK} "${CMAKE_SOURCE_DIR}/tests/fixtures/scan/gap" 3 "SETTING ddraw.ini .Sound. AllowDShowSound=1 .Fallout 2 Dualscreen can't play 1 wma file.s.: .*01hub[.]wma" "02mstrlr|03wrldmp")
+    add_test(NAME scan_folder_clean_exit_zero
+        COMMAND ${CE_SCAN_CHECK} "${CMAKE_SOURCE_DIR}/tests/fixtures/scan/clean" 0 "Everything is ok")
+    add_test(NAME scan_folder_lists_both_copies
+        COMMAND ${CE_SCAN_CHECK} "${CMAKE_SOURCE_DIR}/tests/fixtures/scan/gap" 3 "override.dat -> scripts.gl_fixture_gap.int")
+    add_test(NAME scan_folder_dynamic_hook
+        COMMAND ${CE_SCAN_CHECK} "${CMAKE_SOURCE_DIR}/tests/fixtures/scan/dynhook" 3 "HOOK .dynamic.")
+    add_test(NAME scan_folder_missing_dir
+        COMMAND ${CE_SCAN_CHECK} "${CMAKE_SOURCE_DIR}/tests/fixtures/scan/no-such-folder" 4 "ERROR")
+    add_test(NAME scan_folder_broken_script
+        COMMAND ${CE_SCAN_CHECK} "${CMAKE_SOURCE_DIR}/tests/fixtures/scan/broken" 4 "ERROR: Wrong opcode")
+    add_test(NAME scan_folder_malformed_archive
+        COMMAND ${CE_SCAN_CHECK} "${CMAKE_SOURCE_DIR}/tests/fixtures/scan/malformed" 4 "ERROR: Can't open or parse archive")
+    add_test(NAME scan_folder_standalone_hook
+        COMMAND ${CE_SCAN_CHECK} "${CMAKE_SOURCE_DIR}/tests/fixtures/scan/standalone" 3 "HOOK .standalone script unsupported.")
+    add_test(NAME scan_folder_unsafe_offset_disabled
+        COMMAND ${CE_SCAN_CHECK} "${CMAKE_SOURCE_DIR}/tests/fixtures/scan/unsafe/scripts" 3 "requires AllowUnsafeScripting")
+    add_test(NAME scan_folder_unsafe_offset_enabled
+        COMMAND ${CE_SCAN_CHECK} "${CMAKE_SOURCE_DIR}/tests/fixtures/scan/unsafe" 0 "Everything is ok")
+    add_test(NAME scan_report_file
+        COMMAND sh -c "rm -f scan_report.txt; \"$<TARGET_FILE:fallout2-ce>\" --scan-unimplemented-folder=${CMAKE_SOURCE_DIR}/tests/fixtures/scan/gap --scan-unimplemented-report=scan_report.txt > /dev/null; grep -q 'OPCODE set_selectable_perk' scan_report.txt && grep -q 'METARULE add_trait' scan_report.txt"
+        WORKING_DIRECTORY "${CMAKE_BINARY_DIR}")
+    set_tests_properties(
+        scan_folder_reports_gap scan_folder_reports_metarule scan_folder_reports_setting
+        scan_folder_reports_unplayable_sound scan_folder_clean_exit_zero scan_folder_lists_both_copies
+        scan_folder_dynamic_hook scan_folder_missing_dir scan_folder_broken_script
+        scan_folder_malformed_archive scan_folder_standalone_hook
+        scan_folder_unsafe_offset_disabled scan_folder_unsafe_offset_enabled scan_report_file
+        PROPERTIES TIMEOUT 60)
     target_include_directories(sfall_arrays_test PRIVATE ${SDL2_INCLUDE_DIRS} ${ZLIB_INCLUDE_DIRS})
     target_link_libraries(sfall_arrays_test ${SDL2_LIBRARIES})
     # Keep this unit test independent of the engine's mod loader and VM.

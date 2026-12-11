@@ -433,3 +433,14 @@
 {417}{}{English}
 {418}{}{English}
 {419}{}{Intro}
+{1300}{}{Check}
+{1301}{}{Mod compatibility}
+{1302}{}{%d scripts checked. Everything they use is supported.}
+{1303}{}{%d scripts checked. %d things they use are missing.}
+{1304}{}{OK}
+{1305}{}{%d missing}
+{1306}{}{Settings and scan}
+{1307}{}{Check again}
+{1308}{}{Cannot save at this time.}
+{1309}{}{Look}
+{1310}{}{Attack}

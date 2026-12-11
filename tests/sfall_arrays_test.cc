@@ -8,6 +8,7 @@
 
 #include "db.h"
 #include "sfall_arrays.h"
+#include "scripts.h"
 #include "sfall_ext.h"
 #include "sfall_global_vars.h"
 
@@ -62,7 +63,8 @@ size_t fileWrite(const void* in, size_t size, size_t count, File* file)
     return count;
 }
 long fileTell(File* file) { return reinterpret_cast<Buffer*>(file)->position; }
-int fileGetSize(File* file) { return reinterpret_cast<Buffer*>(file)->bytes.size(); }
+long xfileGetSize(XFile* file) { return reinterpret_cast<Buffer*>(file)->bytes.size(); }
+int fileGetSize(File* file) { return xfileGetSize(file); }
 int fileSeek(File* file, long offset, int origin)
 {
     auto& buffer = *reinterpret_cast<Buffer*>(file);
@@ -131,7 +133,7 @@ static Buffer save(bool modern, bool fakePerks)
     Buffer buffer;
     buffer.word(1); // global count
     buffer.word(17); buffer.word(0); buffer.word(42); buffer.word(0);
-    buffer.word(0); buffer.word(1); // object counter and addedYears
+    buffer.word(OBJECT_ID_UNIQUE_START + 20); buffer.word(1); // object counter and addedYears
     for (int section = 0; section < 3; section++) {
         buffer.word(fakePerks ? 1 : 0);
         if (fakePerks) buffer.bytes.insert(buffer.bytes.end(), 1096, 0xA5);
@@ -181,15 +183,30 @@ int main()
         Buffer real = save(true, fakePerks);
         CHECK(sfallLoadGameData(real.file()));
         CHECK(real.position == real.bytes.size() - 4);
+        CHECK(restoredCounter == OBJECT_ID_UNIQUE_START + 20);
         checkArrays();
         Buffer ce;
         CHECK(sfallSaveGameData(ce.file()));
         reset();
         ce.position = 0;
         CHECK(sfallLoadGameData(ce.file()));
+        CHECK(restoredCounter == OBJECT_ID_UNIQUE_START + 20);
         checkArrays();
     }
     reset();
+    Buffer legacyCe = save(true, false);
+    std::reverse(legacyCe.bytes.begin() + 20, legacyCe.bytes.begin() + 24);
+    CHECK(sfallLoadGameData(legacyCe.file(), true));
+    CHECK(restoredCounter == OBJECT_ID_UNIQUE_START + 20);
+    for (unsigned int count : { 2u, 0xFFFFFFFFu, 0x100001u }) {
+        Buffer bad;
+        bad.word(count);
+        bad.bytes.resize(20, 0);
+        sfall_gl_vars_store(17, 99);
+        CHECK(!sfallLoadGameData(bad.file()));
+        int value;
+        CHECK(sfall_gl_vars_fetch(17, value) && value == 99);
+    }
     Buffer old = save(false, false);
     CHECK(sfallLoadGameData(old.file())); // Steam's empty legacy arrays at EOF
     CHECK(old.position == old.bytes.size());

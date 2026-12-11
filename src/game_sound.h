@@ -1,6 +1,8 @@
 #ifndef GAME_SOUND_H
 #define GAME_SOUND_H
 
+#include <stddef.h>
+
 #include "animation_defs.h"
 #include "art_defs.h"
 #include "combat_defs.h"
@@ -138,6 +140,11 @@ void _gsound_med_butt_release(int btn, int keyCode);
 void _gsound_lrg_butt_press(int btn, int keyCode);
 void _gsound_lrg_butt_release(int btn, int keyCode);
 int soundPlayFile(const char* name);
+// sfall's [Sound] AllowDShowSound: the file that plays instead of the ACM at
+// [acmPath] (background [music], or any other sound), false for the ACM.
+// The music file the game plays for [src] (a name without extension).
+int gameSoundFindBackgroundSoundPath(char* dest, const char* src);
+bool gameSoundSfallAlternative(const char* acmPath, bool music, char* dest, size_t destSize);
 int _gsound_sfx_q_start();
 int ambientSoundEffectEventProcess(Object* object, void* data);
 

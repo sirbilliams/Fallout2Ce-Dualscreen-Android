@@ -1149,7 +1149,9 @@ static int _protinstTestDroppedExplosive(Object* explosiveItem)
         attackInit(&attack, gDude, nullptr, HIT_MODE_PUNCH, HIT_LOCATION_TORSO);
         attack.attackerFlags = DAM_HIT;
         attack.tile = gDude->tile;
-        _compute_explosion_on_extras(&attack, 0, 0, 1);
+        if (!_compute_explosion_on_extras(&attack, 0, 0, 1)) {
+            return 0;
+        }
 
         int team = gDude->data.critter.combat.team;
         Object* watcher = nullptr;

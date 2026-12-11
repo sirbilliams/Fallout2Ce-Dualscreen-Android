@@ -25,6 +25,7 @@
 #include "game_sound.h"
 #include "geometry.h"
 #include "graph_lib.h"
+#include "hero_appearance.h"
 #include "input.h"
 #include "interface.h"
 #include "item.h"
@@ -37,11 +38,13 @@
 #include "mui.h"
 #include "object.h"
 #include "palette.h"
+#include "party_control.h"
 #include "perk.h"
 #include "platform_compat.h"
 #include "proto.h"
 #include "scripts.h"
 #include "settings.h"
+#include "sfall_perks.h"
 #include "skill.h"
 #include "stat.h"
 #include "string_utils.h"
@@ -838,6 +841,27 @@ static bool characterEditorOwedPerkLevelsInitializedBackup;
 
 // 0x570A29 free_perk
 static unsigned char gCharacterEditorHasFreePerk; // count of owed perks
+
+// SFALL: Party control - swapped with the controlled critter's.
+int characterEditorGetLastLevel()
+{
+    return gCharacterEditorLastLevel;
+}
+
+void characterEditorSetLastLevel(int level)
+{
+    gCharacterEditorLastLevel = level;
+}
+
+int characterEditorGetFreePerk()
+{
+    return gCharacterEditorHasFreePerk;
+}
+
+void characterEditorSetFreePerk(int count)
+{
+    gCharacterEditorHasFreePerk = static_cast<unsigned char>(count);
+}
 static int perkFrequencyOverride;
 static int skillPointsPerLevelModifier;
 
@@ -2149,7 +2173,16 @@ static CharacterEditorFolderEntry characterEditorMakeEntry(const char* text, boo
 // Lines of the perks list: traits, then perks with their ranks.
 static void characterEditorBuildPerksFolder(std::vector<CharacterEditorFolderEntry>& entries)
 {
-    if (gCharacterEditorTempTraits[0] != -1) {
+    // SFALL: Scripts' fake traits and perks (set_fake_trait, set_fake_perk)
+    // after the game's.
+    std::vector<const SfallFakePerk*> fakeTraits;
+    for (const SfallFakePerk& trait : sfallFakeTraits()) {
+        if (sfallFakeOwnedBy(trait, gDude->id, !partyControlIsNpcControlled())) {
+            fakeTraits.push_back(&trait);
+        }
+    }
+
+    if (gCharacterEditorTempTraits[0] != -1 || !fakeTraits.empty()) {
         // TRAITS
         CharacterEditorFolderEntry heading = characterEditorMakeEntry(getmsg(&gCharacterEditorMessageList, &gCharacterEditorMessageListItem, 156), true);
         heading.hasCard = true;
@@ -2167,6 +2200,13 @@ static void characterEditorBuildPerksFolder(std::vector<CharacterEditorFolderEnt
                 entry.card = characterEditorMakeCard(traitGetFrmId(trait), traitGetName(trait), traitGetDescription(trait));
                 entries.push_back(entry);
             }
+        }
+
+        for (const SfallFakePerk* trait : fakeTraits) {
+            CharacterEditorFolderEntry entry = characterEditorMakeEntry(trait->name.c_str(), false);
+            entry.hasCard = true;
+            entry.card = characterEditorMakeCard(SkillDexFrmId(static_cast<SkillDexFrameId>(trait->image)), trait->name.c_str(), trait->description.c_str());
+            entries.push_back(entry);
         }
     }
 
@@ -2188,6 +2228,26 @@ static void characterEditorBuildPerksFolder(std::vector<CharacterEditorFolderEnt
         entry.maxRank = perkGetMaxRank(perk);
         entry.hasCard = true;
         entry.card = characterEditorMakeCard(perkGetFrmId(perk), perkGetName(perk), perkGetDescription(perk));
+        entries.push_back(entry);
+    }
+
+    for (const SfallFakePerk& perk : sfallFakePerks()) {
+        if (!sfallFakeOwnedBy(perk, gDude->id, !partyControlIsNpcControlled())) {
+            continue;
+        }
+
+        if (!hasPerksHeading) {
+            // PERKS
+            entries.push_back(characterEditorMakeEntry(getmsg(&gCharacterEditorMessageList, &gCharacterEditorMessageListItem, 109), true));
+            hasPerksHeading = true;
+        }
+
+        // As sfall: the rank after the name when above 1, no progress bar.
+        CharacterEditorFolderEntry entry = characterEditorMakeEntry(perk.name.c_str(), false);
+        entry.rank = perk.level;
+        entry.maxRank = 1;
+        entry.hasCard = true;
+        entry.card = characterEditorMakeCard(SkillDexFrmId(static_cast<SkillDexFrameId>(perk.image)), perk.name.c_str(), perk.description.c_str());
         entries.push_back(entry);
     }
 }
@@ -3799,7 +3859,11 @@ static void characterEditorEditGender()
         case 501:
         case 502:
             // TODO: Original code is slightly different.
-            critterSetBaseStat(gDude, STAT_GENDER, eventCode - 501);
+            if (critterGetStat(gDude, STAT_GENDER) != eventCode - 501) {
+                critterSetBaseStat(gDude, STAT_GENDER, eventCode - 501);
+                // SFALL: Hero Appearance - the other sex's default look.
+                heroAppearanceReset();
+            }
             characterEditorDrawPrimaryStat(PRIMARY_STAT_COUNT, 0, 0);
             characterEditorDrawDerivedStats();
             break;
@@ -8108,8 +8172,13 @@ bool characterEditorAdjustAge(int delta)
 
 void characterEditorSetGender(int gender)
 {
+    bool changed = critterGetStat(gDude, STAT_GENDER) != gender;
     critterSetBaseStat(gDude, STAT_GENDER, gender);
     critterUpdateDerivedStats(gDude);
+    // SFALL: Hero Appearance - the other sex's default look.
+    if (changed) {
+        heroAppearanceReset();
+    }
 }
 
 static bool characterEditorNameLess(const char* a, const char* b)

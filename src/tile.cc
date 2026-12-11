@@ -917,11 +917,6 @@ int tileRoofIsVisible()
 // 0x4B1674 tile_coord
 int tileToScreenXY(int tile, int* screenX, int* screenY)
 {
-    int v3;
-    int v4;
-    int v5;
-    int v6;
-
     *screenX = 0;
     *screenY = 0;
 
@@ -929,8 +924,21 @@ int tileToScreenXY(int tile, int* screenX, int* screenY)
         return -1;
     }
 
-    v3 = gHexGridWidth - 1 - tile % gHexGridWidth;
-    v4 = tile / gHexGridWidth;
+    tileHexToScreenXY(tile % gHexGridWidth, tile / gHexGridWidth, screenX, screenY);
+    return 0;
+}
+
+// CE: `tileToScreenXY` for a hex by its column and row (the tile is
+// `column + row * 200`), which may lie outside the grid.
+void tileHexToScreenXY(int column, int row, int* screenX, int* screenY)
+{
+    int v3;
+    int v4;
+    int v5;
+    int v6;
+
+    v3 = gHexGridWidth - 1 - column;
+    v4 = row;
 
     *screenX = _tile_offx;
     *screenY = _tile_offy;
@@ -951,8 +959,6 @@ int tileToScreenXY(int tile, int* screenX, int* screenY)
     v6 = v4 - _tile_y;
     *screenX += 16 * v6;
     *screenY += 12 * v6;
-
-    return 0;
 }
 
 // CE: Added optional `ignoreBounds` param to return tile number without
@@ -961,6 +967,23 @@ int tileToScreenXY(int tile, int* screenX, int* screenY)
 // rendering.
 // 0x4B1754 tile_num
 int tileFromScreenXY(int screenX, int screenY, bool ignoreBounds)
+{
+    int column;
+    int row;
+    tileHexFromScreenXY(screenX, screenY, &column, &row);
+
+    if (ignoreBounds
+        || (column >= 0 && column < gHexGridWidth && row >= 0 && row < gHexGridHeight)) {
+        return (gHexGridWidth * row) + column;
+    } else {
+        return -1;
+    }
+}
+
+// CE: The hex under a screen point by its column and row, which may lie
+// outside the grid (a tile number can't tell: past a row's end it is a
+// tile of the next row).
+void tileHexFromScreenXY(int screenX, int screenY, int* column, int* row)
 {
     int x, y;
 
@@ -1016,13 +1039,8 @@ int tileFromScreenXY(int screenX, int screenY, bool ignoreBounds)
         break;
     }
 
-    int xPos = gHexGridWidth - 1 - xTile;
-    if (ignoreBounds
-        || (xPos >= 0 && xPos < gHexGridWidth && yTile >= 0 && yTile < gHexGridHeight)) {
-        return (gHexGridWidth * yTile) + xPos;
-    } else {
-        return -1;
-    }
+    *column = gHexGridWidth - 1 - xTile;
+    *row = yTile;
 }
 
 int squareTileFromTile(int tile)

@@ -543,6 +543,18 @@ bool queueIsEmpty()
     return gQueueListHead == nullptr;
 }
 
+// SFALL: The game time [owner]'s first [eventType] event fires at.
+bool queueFindEventTime(Object* owner, EventType eventType, unsigned int* time)
+{
+    for (QueueListNode* node = gQueueListHead; node != nullptr; node = node->next) {
+        if (owner == node->owner && eventType == node->type) {
+            *time = node->time;
+            return true;
+        }
+    }
+    return false;
+}
+
 // 0x4A295C queue_find_first
 void* queueFindFirstEvent(Object* owner, EventType eventType)
 {

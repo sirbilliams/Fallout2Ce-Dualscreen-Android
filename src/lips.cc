@@ -33,6 +33,12 @@ static int _head_marker_current = 0;
 bool gLipsPhonemeChanged = true;
 
 // 0x51924C lip_info
+// CE: The speech's bytes per second when an mp3/wma/wav plays in place of its
+// ACM (sfall's AllowDShowSound), 0 for the ACM. The lip markers count bytes of
+// the 22050 Hz mono 16-bit ACM, so the playing position is converted by time.
+static int gLipsAlternativeBytesPerSecond = 0;
+static constexpr int kLipsAcmBytesPerSecond = 22050 * 2;
+
 LipsData gLipsData = {
     2,
     22528,
@@ -106,6 +112,9 @@ void lipsTicker()
 
     if ((gLipsData.flags & LIPS_FLAG_PLAYING) != 0) {
         int audioPosition = _soundGetPosition(gLipsData.sound);
+        if (gLipsAlternativeBytesPerSecond != 0 && audioPosition > 0) {
+            audioPosition = static_cast<int>(static_cast<long long>(audioPosition) * kLipsAcmBytesPerSecond / gLipsAlternativeBytesPerSecond);
+        }
 
         speech_marker = &(gLipsData.markers[markerIndex]);
         while (audioPosition > speech_marker->position) {
@@ -498,6 +507,13 @@ static int _lips_make_speech()
         debugPrint("Error!");
     }
 
+    char alternative[COMPAT_MAX_PATH];
+    bool isAlternative = gameSoundSfallAlternative(path, false, alternative, sizeof(alternative));
+    if (isAlternative) {
+        snprintf(path, sizeof(path), "%s", alternative);
+    }
+
+    gLipsAlternativeBytesPerSecond = 0;
     if (soundLoad(gLipsData.sound, path)) {
         soundDelete(gLipsData.sound);
         gLipsData.sound = nullptr;
@@ -505,6 +521,10 @@ static int _lips_make_speech()
         debugPrint("lips_make_speech: soundLoad failed with path ");
         debugPrint("%s -- file probably doesn't exist.\n", path);
         return -1;
+    }
+
+    if (isAlternative) {
+        gLipsAlternativeBytesPerSecond = gLipsData.sound->bitsPerSample / 8 * gLipsData.sound->channels * gLipsData.sound->rate;
     }
 
     return 0;

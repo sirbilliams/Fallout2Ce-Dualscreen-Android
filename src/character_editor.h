@@ -27,6 +27,10 @@ enum PerkCarryOverMode {
 
 int characterEditorShow(bool isCreationMode);
 void characterEditorInit();
+int characterEditorGetLastLevel();
+void characterEditorSetLastLevel(int level);
+int characterEditorGetFreePerk();
+void characterEditorSetFreePerk(int count);
 bool _isdoschar(int ch);
 char* _strmfe(char* dest, const char* name, const char* ext);
 int characterEditorSave(File* stream);

@@ -6,6 +6,7 @@
 namespace fallout {
 
 bool sfall_gl_scr_init();
+bool sfall_gl_scr_is_game_script(const char* fileName);
 void sfall_gl_scr_reset();
 void sfall_gl_scr_exit();
 void sfall_gl_scr_exec_start_proc();

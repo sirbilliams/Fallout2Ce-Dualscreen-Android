@@ -21,6 +21,7 @@
 #include "game_sound.h"
 #include "graph_lib.h"
 #include "input.h"
+#include "inventory.h"
 #include "item.h"
 #include "kb.h"
 #include "map.h"
@@ -31,6 +32,7 @@
 #include "platform_compat.h"
 #include "proto.h"
 #include "settings.h"
+#include "sfall_config.h"
 #include "svga.h"
 #include "text_font.h"
 #include "tile.h"
@@ -535,19 +537,29 @@ const char* automapActivateScanner()
 {
     Object* scanner = nullptr;
 
-    Object* item1 = critterGetItem1(gDude);
-    if (ProtoId(item1) == ItemProtoTypeId::MotionSensor) {
-        scanner = item1;
+    // SFALL: ddraw.ini [Misc] MotionScannerFlags: 1 - the sensor works from
+    // the pack too, 2 - it needs no charges.
+    int scannerFlags = sfallConfigInt(SFALL_CONFIG_MISC_KEY, "MotionScannerFlags", 0);
+
+    if ((scannerFlags & 1) != 0) {
+        scanner = objectGetCarriedObjectByProtoId(gDude, ItemProtoTypeId::MotionSensor);
     } else {
-        Object* item2 = critterGetItem2(gDude);
-        if (ProtoId(item2) == ItemProtoTypeId::MotionSensor) {
-            scanner = item2;
+        Object* item1 = critterGetItem1(gDude);
+        if (ProtoId(item1) == ItemProtoTypeId::MotionSensor) {
+            scanner = item1;
+        } else {
+            Object* item2 = critterGetItem2(gDude);
+            if (ProtoId(item2) == ItemProtoTypeId::MotionSensor) {
+                scanner = item2;
+            }
         }
     }
 
-    if (scanner != nullptr && miscItemGetCharges(scanner) > 0) {
+    if (scanner != nullptr && ((scannerFlags & 2) != 0 || miscItemGetCharges(scanner) > 0)) {
         gAutomapFlags |= AUTOMAP_WITH_SCANNER;
-        miscItemConsumeCharge(scanner);
+        if ((scannerFlags & 2) == 0) {
+            miscItemConsumeCharge(scanner);
+        }
         return nullptr;
     }
 

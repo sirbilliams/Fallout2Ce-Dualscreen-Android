@@ -57,6 +57,9 @@ const char* getMacOsBundleResourcesPath()
 int main(int argc, char* argv[])
 {
     scanUnimplementdParseCommandLineArguments(argc, argv);
+    if (gScanUnimplementedFolderMode) {
+        return scanUnimplementedFolderRun();
+    }
 
     int rc;
 

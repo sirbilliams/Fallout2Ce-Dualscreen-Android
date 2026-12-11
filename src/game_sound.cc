@@ -27,6 +27,8 @@
 #include "random.h"
 #include "script_sound.h"
 #include "settings.h"
+#include "sfall_config.h"
+#include "sfall_sound_alternative.h"
 #include "sound_effects_cache.h"
 #include "stat.h"
 #include "svga.h"
@@ -200,8 +202,10 @@ static void speechCallback(void* userData, int event);
 static void backgroundSoundCallback(void* userData, int event);
 static void soundEffectCallback(void* userData, int event);
 static int _gsound_background_allocate(Sound** outSound, GameSoundStorageType storageType, GameSoundLoopingMode loopingMode);
-static int gameSoundFindBackgroundSoundPath(char* dest, const char* src);
 static int gameSoundFindSpeechSoundPath(char* dest, const char* src);
+static int gameSoundFindSpeechAcm(char* dest, const char* src);
+static Sound* soundEffectLoadFrom(const char* name, Object* object, double tempo, bool alternatives);
+static int soundEffectLoadPath(Sound* sound, char* path, bool alternatives);
 static int gameSoundFindAcmFile(char* dest, const char* directory, const char* name);
 static int backgroundSoundPlay();
 static int speechPlay();
@@ -1204,6 +1208,25 @@ int _gsound_play_sfx_file_volume(const char* a1, int a2)
 // 0x4510DC
 Sound* soundEffectLoad(const char* name, Object* object, double tempo)
 {
+    return soundEffectLoadFrom(name, object, tempo, true);
+}
+
+// sfall's AllowDShowSound looks for an mp3/wma/wav in place of an effect's ACM,
+// except for effects with a volume (sfall soundLoad_hook_A skips
+// gsound_load_sound_volume_).
+static int soundEffectLoadPath(Sound* sound, char* path, bool alternatives)
+{
+    char alternative[COMPAT_MAX_PATH];
+    if (alternatives && gameSoundSfallAlternative(path, false, alternative, sizeof(alternative))) {
+        // The effects cache holds ACMs only.
+        soundSetFileIO(sound, audioOpenPhysical, audioClose, audioRead, nullptr, audioSeek, gameSoundFileTellNotImplemented, audioGetSize);
+        return soundLoad(sound, alternative);
+    }
+    return soundLoad(sound, path);
+}
+
+static Sound* soundEffectLoadFrom(const char* name, Object* object, double tempo, bool alternatives)
+{
     if (!gGameSoundInitialized) {
         return nullptr;
     }
@@ -1240,7 +1263,7 @@ Sound* soundEffectLoad(const char* name, Object* object, double tempo)
     char path[COMPAT_MAX_PATH];
     snprintf(path, sizeof(path), "%s%s%s", _sound_sfx_path, name, ".ACM");
 
-    if (soundLoad(sound, path) == 0) {
+    if (soundEffectLoadPath(sound, path, alternatives) == 0) {
         if (gGameSoundDebugEnabled) {
             debugPrint("succeeded.\n");
         }
@@ -1267,7 +1290,7 @@ Sound* soundEffectLoad(const char* name, Object* object, double tempo)
                 debugPrint("trying %s ", path + strlen(_sound_sfx_path));
             }
 
-            if (soundLoad(sound, path) == 0) {
+            if (soundEffectLoadPath(sound, path, alternatives) == 0) {
                 if (gGameSoundDebugEnabled) {
                     debugPrint("succeeded (with alias).\n");
                 }
@@ -1282,7 +1305,7 @@ Sound* soundEffectLoad(const char* name, Object* object, double tempo)
                     debugPrint("trying %s ", path + strlen(_sound_sfx_path));
                 }
 
-                if (soundLoad(sound, path) == 0) {
+                if (soundEffectLoadPath(sound, path, alternatives) == 0) {
                     if (gGameSoundDebugEnabled) {
                         debugPrint("succeeded (with male alias).\n");
                     }
@@ -1300,7 +1323,7 @@ Sound* soundEffectLoad(const char* name, Object* object, double tempo)
             debugPrint("trying %s ", path + strlen(_sound_sfx_path));
         }
 
-        if (soundLoad(sound, path) == 0) {
+        if (soundEffectLoadPath(sound, path, alternatives) == 0) {
             if (gGameSoundDebugEnabled) {
                 debugPrint("succeeded (with alias).\n");
             }
@@ -1323,7 +1346,7 @@ Sound* soundEffectLoad(const char* name, Object* object, double tempo)
 // 0x45145C
 Sound* soundEffectLoadWithVolume(const char* name, Object* object, int volume, double tempo)
 {
-    Sound* sound = soundEffectLoad(name, object, tempo);
+    Sound* sound = soundEffectLoadFrom(name, object, tempo, false);
 
     if (sound != nullptr) {
         soundSetVolume(sound, (volume * gSoundEffectsVolume) / VOLUME_MAX);
@@ -1459,6 +1482,12 @@ char* sfxBuildCharName(Object* a1, AnimationType anim, CharacterSoundEffect soun
     const FrmId frmId = FrmId(a1);
     if (artCopyFileName(frmId, artName) == -1) {
         return nullptr;
+    }
+
+    // SFALL: Hero Appearance - the player's copy (_name) sounds as the
+    // critter.
+    if (artName[0] == '_') {
+        memmove(artName, artName + 1, strlen(artName));
     }
 
     // weapon animation and character sound effect is being mishmashed together within code
@@ -1870,6 +1899,17 @@ int gameSoundFindBackgroundSoundPath(char* dest, const char* src)
     };
 
     char path[COMPAT_MAX_PATH + 1];
+
+    // sfall's AllowDShowSound: an mp3/wma/wav of the same name in either
+    // music folder comes before any ACM.
+    for (const char* basePath : paths) {
+        char acmPath[COMPAT_MAX_PATH + 1];
+        if (snprintf(acmPath, sizeof(acmPath), "%s%s.ACM", basePath, src) < static_cast<int>(sizeof(acmPath))
+            && gameSoundSfallAlternative(acmPath, true, path, sizeof(path))) {
+            strcpy(dest, path);
+            return 0;
+        }
+    }
     for (int pathIndex = 0; pathIndex < 2; pathIndex++) {
         const char* basePath = paths[pathIndex];
         for (const char* extension : kMusicExtensions) {
@@ -1905,6 +1945,57 @@ int gameSoundFindBackgroundSoundPath(char* dest, const char* src)
 
 // 0x451F94
 int gameSoundFindSpeechSoundPath(char* dest, const char* src)
+{
+    // sfall's AllowDShowSound: an mp3/wma/wav of the same name in the patches
+    // folder plays instead, even when there's no ACM.
+    char acmPath[COMPAT_MAX_PATH];
+    snprintf(acmPath, sizeof(acmPath), "%s%s%s", _sound_speech_path, src, ".ACM");
+    if (gameSoundSfallAlternative(acmPath, false, dest, COMPAT_MAX_PATH + 1)) {
+        return 0;
+    }
+
+    if (gameSoundFindSpeechAcm(dest, src) != 0) {
+        return -1;
+    }
+
+    // Found in an NPC's own folder.
+    char alternative[COMPAT_MAX_PATH + 1];
+    if (gameSoundSfallAlternative(dest, false, alternative, sizeof(alternative))) {
+        strcpy(dest, alternative);
+    }
+    return 0;
+}
+
+// sfall's [Sound] AllowDShowSound (sfall_sound_alternative.h). The game decodes
+// WAV; when sfall's pick is a format it can't, it says so and takes the next.
+bool gameSoundSfallAlternative(const char* acmPath, bool music, char* dest, size_t destSize)
+{
+    static constexpr int kPlayableFormats = SFALL_SOUND_FORMAT_PLAYABLE;
+
+    if (sfallConfigInt("Sound", "AllowDShowSound", 0) == 0) {
+        return false;
+    }
+
+    SfallSoundKind kind = music ? SfallSoundKind::Music : SfallSoundKind::Other;
+    const char* patchesPath = settings.system.master_patches_path.c_str();
+    if (!sfallSoundAlternative(acmPath, kind, patchesPath, SFALL_SOUND_FORMAT_ALL, compat_file_exists, dest, destSize)) {
+        return false;
+    }
+
+    if ((sfallSoundFormatOf(dest) & kPlayableFormats) != 0) {
+        return true;
+    }
+
+    debugPrint("AllowDShowSound: can't play %s, ", dest);
+    if (sfallSoundAlternative(acmPath, kind, patchesPath, kPlayableFormats, compat_file_exists, dest, destSize)) {
+        debugPrint("playing %s instead\n", dest);
+        return true;
+    }
+    debugPrint("playing %s\n", acmPath);
+    return false;
+}
+
+static int gameSoundFindSpeechAcm(char* dest, const char* src)
 {
     char path[COMPAT_MAX_PATH];
 
@@ -2126,7 +2217,7 @@ Sound* _gsound_get_sound_ready_for_effect()
     if (soundEffectsCacheInitialized()) {
         rc = soundSetFileIO(sound, soundEffectsCacheFileOpen, soundEffectsCacheFileClose, soundEffectsCacheFileRead, soundEffectsCacheFileWrite, soundEffectsCacheFileSeek, soundEffectsCacheFileTell, soundEffectsCacheFileLength);
     } else {
-        rc = soundSetFileIO(sound, audioOpen, audioClose, audioRead, nullptr, audioSeek, gameSoundFileTellNotImplemented, audioGetSize);
+        rc = soundSetFileIO(sound, audioOpenPhysical, audioClose, audioRead, nullptr, audioSeek, gameSoundFileTellNotImplemented, audioGetSize);
     }
 
     if (rc != 0) {

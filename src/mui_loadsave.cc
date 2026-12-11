@@ -822,6 +822,9 @@ namespace {
             return;
         }
         if (quick == 1) {
+            if (!lsgCombatSaveAllowed()) {
+                return;
+            }
             const char* body[] = { muiText(1065, "Write a quicksave of the current game?") };
             if (showDialogBox(muiText(1061, "Quicksave"), body, 1, 0, 0, COLOR_AMBER, nullptr, COLOR_AMBER, DIALOG_BOX_YES_NO) != 0) {
                 // A free manual slot also works when rotating quicksaves are off.

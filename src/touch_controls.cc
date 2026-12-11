@@ -23,8 +23,10 @@
 #include "mui_icons.h"
 #include "object.h"
 #include "party_member.h"
+#include "party_order_attack.h"
 #include "player_commands.h"
 #include "settings.h"
+#include "sfall_script_hooks.h"
 #include "svga.h"
 #include "tactical_view.h"
 #include "tile.h"
@@ -129,7 +131,18 @@ static const char* const kActionNameFallbacks[GAME_MOUSE_ACTION_MENU_ITEM_COUNT]
     "Unload",
     "Use skill",
     "Push",
+    "Attack",
 };
+
+// The radial menu's name of [menuItem] (ce.msg).
+static const char* radialMenuItemName(int menuItem)
+{
+    // SFALL: Party order attack - its own entry, past the original ones.
+    if (menuItem == GAME_MOUSE_ACTION_MENU_ITEM_ORDER_ATTACK) {
+        return muiText(1310, kActionNameFallbacks[menuItem]);
+    }
+    return muiText(kActionNameMessageBase + menuItem, kActionNameFallbacks[menuItem]);
+}
 
 static RadialMenuScreen gRadialMenuScreen;
 
@@ -144,7 +157,6 @@ static Object* touchControlsFindItemNear(int x, int y);
 static Object* touchControlsFindEnemyNear(int x, int y, int tile);
 static bool touchControlsObjectExists(Object* object);
 static void touchControlsPerform(TouchAction action, int tile, Object* target);
-static void touchControlsClearSelection();
 static bool radialMenuOpen(int x, int y);
 static bool radialMenuOpenItems(const GameMouseActionMenuItem* items, int itemsLength, int x, int y);
 static void radialMenuClose();
@@ -188,7 +200,9 @@ static bool gLongPressActive = false;
 
 // Combat selection waiting for confirmation (second tap).
 static TouchAction gPendingAction = TOUCH_ACTION_NONE;
-static Object* gPendingTarget = nullptr;
+static ObjectRef gPendingTarget;
+static ObjectRef gPendingAttackTarget;
+static unsigned int gSelectionRevision = 0;
 static int gPendingTile = -1;
 
 static RadialMenu gRadialMenu;
@@ -563,10 +577,12 @@ static void touchControlsSetGameMouseMode(GameMouseMode mode)
     }
 }
 
-static void touchControlsClearSelection()
+void touchControlsClearSelection()
 {
+    gSelectionRevision++;
     gPendingAction = TOUCH_ACTION_NONE;
-    gPendingTarget = nullptr;
+    gPendingTarget.reset();
+    gPendingAttackTarget.reset();
     gPendingTile = -1;
     mapHintsClearSelection();
 }
@@ -616,11 +632,41 @@ static TouchAction touchControlsGetActionFor(Object* target, Object** targetPtr)
     }
 }
 
+static bool touchControlsAttackTargetValid(Object* target)
+{
+    return objectIsOnMap(target)
+        && target->elevation == gElevation
+        && FrmId(target).objectType() == OBJ_TYPE_CRITTER
+        && target != gDude
+        && !critterIsDead(target);
+}
+
+static void touchControlsSetAttackTarget(Object* target)
+{
+    gPendingAttackTarget.reset(touchControlsAttackTargetValid(target) ? target : nullptr);
+    mapHintsSetAttackTarget(gPendingAttackTarget.get());
+}
+
 static void touchControlsHandleTap(int x, int y)
 {
     int worldX;
     int worldY;
     worldViewScreenToWorld(x, y, &worldX, &worldY);
+
+    // SFALL: Party order attack waiting for its target: the critter tapped
+    // goes to the picker.
+    if (partyOrderAttackIsPicking()) {
+        // Enemies as a combat tap finds them: on their tile or body column.
+        int tile = tileFromScreenXY(worldX, worldY);
+        Object* critter = tacticalViewIsShown()
+            ? tacticalViewCritterAt(tile)
+            : touchControlsFindEnemyNear(worldX, worldY, tile);
+        if (critter == nullptr) {
+            critter = playerObjectAt(worldX, worldY, OBJ_TYPE_CRITTER, false, gElevation);
+        }
+        partyOrderAttackTouchTap(critter);
+        return;
+    }
 
     // Skill or item waiting for a target (chosen in skilldex, HUD or
     // inventory): tap on an object uses it on the object, elsewhere cancels,
@@ -665,35 +711,59 @@ static void touchControlsHandleTap(int x, int y)
 
     // In combat actions cost action points, so the first tap only selects
     // (hit chance or move cost shows up) and the second one confirms.
-    bool confirmed = action != TOUCH_ACTION_NONE
-        && action == gPendingAction
-        && (action == TOUCH_ACTION_MOVE ? tile == gPendingTile : target == gPendingTarget);
+    bool confirmed = action != TOUCH_ACTION_NONE && action == gPendingAction
+        && (action == TOUCH_ACTION_MOVE ? tile == gPendingTile
+                                        : target != nullptr && target == gPendingTarget.get());
+    if (action == TOUCH_ACTION_ATTACK && action == gPendingAction && target != nullptr
+        && target == gPendingAttackTarget.get()) {
+        confirmed = true;
+    }
 
     if (confirmed) {
-        touchControlsPerform(action, tile, target);
-
-        // Selected enemy stays selected, so it can be attacked again with a
-        // single tap.
-        if (action != TOUCH_ACTION_ATTACK) {
+        if (action == TOUCH_ACTION_ATTACK) {
+            if (touchControlsAttackTargetValid(gPendingAttackTarget.get())) {
+                unsigned int revision = gSelectionRevision;
+                target = scriptHooks_TargetObject(true, true, gPendingAttackTarget.get(), true);
+                if (revision != gSelectionRevision) {
+                    return;
+                }
+                touchControlsSetAttackTarget(target);
+                if (gPendingAttackTarget.get() != nullptr) {
+                    touchControlsPerform(action, tile, gPendingAttackTarget.get());
+                }
+            } else {
+                touchControlsSetAttackTarget(nullptr);
+            }
+        } else {
+            touchControlsPerform(action, tile, target);
             touchControlsClearSelection();
         }
         return;
     }
 
+    touchControlsClearSelection();
     gPendingAction = action;
-    gPendingTarget = target;
+    gPendingTarget.reset(target);
     gPendingTile = tile;
 
     // Game mouse mode stays the game's targeting state (combat outlines of
     // critters in sight, cursor mode for scripts); nothing is drawn for it.
     switch (action) {
-    case TOUCH_ACTION_ATTACK:
+    case TOUCH_ACTION_ATTACK: {
+        unsigned int revision = gSelectionRevision;
         touchControlsSetGameMouseMode(GAME_MOUSE_MODE_CROSSHAIR);
-        mapHintsSetAttackTarget(target);
-        if (settings.preferences.combat_looks) {
-            playerLook(target);
+        if (revision != gSelectionRevision || !touchControlsAttackTargetValid(gPendingTarget.get())) {
+            break;
+        }
+        target = scriptHooks_TargetObject(false, true, target, true);
+        if (revision == gSelectionRevision) {
+            touchControlsSetAttackTarget(target);
+            if (gPendingAttackTarget.get() != nullptr && settings.preferences.combat_looks) {
+                playerLook(gPendingAttackTarget.get());
+            }
         }
         break;
+    }
     case TOUCH_ACTION_USE:
         touchControlsSetGameMouseMode(GAME_MOUSE_MODE_ARROW);
         mapHintsSetUseTarget(target);
@@ -770,7 +840,11 @@ void touchControlsGetSelection(int* action, int* tile, Object** target)
 {
     *action = gPendingAction;
     *tile = gPendingTile;
-    *target = gPendingTarget;
+    if (gPendingAction == TOUCH_ACTION_ATTACK) {
+        *target = touchControlsAttackTargetValid(gPendingAttackTarget.get()) ? gPendingAttackTarget.get() : nullptr;
+    } else {
+        *target = touchControlsObjectExists(gPendingTarget.get()) ? gPendingTarget.get() : nullptr;
+    }
 }
 
 // In combat a tap near the selection (tile or enemy) confirms it, whatever
@@ -802,11 +876,16 @@ static void touchControlsStickToSelection(int x, int y, int worldX, int worldY, 
         return;
     }
 
-    if (gPendingAction == TOUCH_ACTION_ATTACK && *target != gPendingTarget && gPendingTarget != nullptr
-        && touchControlsObjectExists(gPendingTarget) && !critterIsDead(gPendingTarget)
-        && _obj_intersects_with(gPendingTarget, worldX, worldY) != OBJECT_NONE) {
-        *action = TOUCH_ACTION_ATTACK;
-        *target = gPendingTarget;
+    if (gPendingAction == TOUCH_ACTION_ATTACK && *action != TOUCH_ACTION_ATTACK) {
+        if (touchControlsAttackTargetValid(gPendingTarget.get())
+            && _obj_intersects_with(gPendingTarget.get(), worldX, worldY) != OBJECT_NONE) {
+            *action = TOUCH_ACTION_ATTACK;
+            *target = gPendingTarget.get();
+        } else if (touchControlsAttackTargetValid(gPendingAttackTarget.get())
+            && _obj_intersects_with(gPendingAttackTarget.get(), worldX, worldY) != OBJECT_NONE) {
+            *action = TOUCH_ACTION_ATTACK;
+            *target = gPendingAttackTarget.get();
+        }
     }
 }
 
@@ -895,12 +974,7 @@ static Object* touchControlsFindEnemyNear(int x, int y, int tile)
 
 static bool touchControlsObjectExists(Object* object)
 {
-    for (Object* candidate = objectFindFirstAtElevation(gElevation); candidate != nullptr; candidate = objectFindNextAtElevation()) {
-        if (candidate == object) {
-            return true;
-        }
-    }
-    return false;
+    return objectIsOnMap(object) && object->elevation == gElevation;
 }
 
 static void touchControlsPerform(TouchAction action, int tile, Object* target)
@@ -930,7 +1004,9 @@ static void touchControlsPerform(TouchAction action, int tile, Object* target)
     case TOUCH_ACTION_ATTACK:
         mapHintsSetInteraction(nullptr);
         touchControlsSetGameMouseMode(GAME_MOUSE_MODE_CROSSHAIR);
-        playerAttack(target);
+        if (target == gPendingAttackTarget.get() && touchControlsAttackTargetValid(target)) {
+            _combat_attack_this(target);
+        }
         break;
     default:
         mapHintsSetInteraction(nullptr);
@@ -1205,6 +1281,8 @@ static MuiIcon radialMenuIcon(int menuItem)
         return MuiIcon::Skills;
     case GAME_MOUSE_ACTION_MENU_ITEM_PUSH:
         return MuiIcon::Push;
+    case GAME_MOUSE_ACTION_MENU_ITEM_ORDER_ATTACK:
+        return MuiIcon::Aim;
     default:
         return MuiIcon::Cancel;
     }
@@ -1268,7 +1346,7 @@ void RadialMenuScreen::build(MuiContext& ui)
     // Name of the action under the finger, below the button (above it at the
     // bottom edge).
     if (highlightedItem >= 0 && highlightedItem < GAME_MOUSE_ACTION_MENU_ITEM_COUNT) {
-        std::u32string name = muiDecodeGameText(muiText(kActionNameMessageBase + highlightedItem, kActionNameFallbacks[highlightedItem]));
+        std::u32string name = muiDecodeGameText(radialMenuItemName(highlightedItem));
         float size = ui.dp(14.0f);
         float padding = ui.dp(8.0f);
         float width = muiTextWidth(name, size) + padding * 2.0f;

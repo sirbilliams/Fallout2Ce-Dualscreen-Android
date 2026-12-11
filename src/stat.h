@@ -42,6 +42,7 @@ char* statGetDescription(Stat stat);
 char* statGetValueDescription(int value);
 int pcGetStat(PcStat pcStat);
 int pcSetStat(PcStat pcStat, int value);
+void pcSetStatRaw(PcStat pcStat, int value);
 void pcStatsReset();
 int pcGetExperienceForNextLevel();
 int pcGetExperienceForLevel(int level);

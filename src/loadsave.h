@@ -25,6 +25,9 @@ bool lsgCanSuspendSave();
 void _InitLoadSave();
 void _ResetLoadSave();
 int lsgSaveGame(int mode);
+// SFALL: SaveInCombatFix - whether the player may save now (in combat only
+// at the start of his turn); shows why not.
+bool lsgCombatSaveAllowed(bool notify = true);
 // CE: Saves to [slot] (0-based) with [description] without the save window,
 // like a quick save (automated tests).
 int lsgSaveGameToSlot(int slot, const char* description);

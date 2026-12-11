@@ -30,10 +30,12 @@
 #include "mouse.h"
 #include "object.h"
 #include "party_member.h"
+#include "party_order_attack.h"
 #include "player_commands.h"
 #include "proto.h"
 #include "proto_instance.h"
 #include "settings.h"
+#include "sfall_script_hooks.h"
 #include "skill.h"
 #include "skilldex.h"
 #include "svga.h"
@@ -255,6 +257,7 @@ static constexpr InterfaceFrmId kGameMouseActionMenuItemFrmIds[GAME_MOUSE_ACTION
     { InterfaceFrameId::UnloadHighlighted, InterfaceFrameId::Unload },
     { InterfaceFrameId::SkillHighlighted, InterfaceFrameId::Skill },
     { InterfaceFrameId::PushHighlighted, InterfaceFrameId::Push },
+    { InterfaceFrameId::ActionAttackHighlighted, InterfaceFrameId::ActionAttack },
 };
 
 // 0x518D34 gmouse_3d_modes_enabled
@@ -736,7 +739,9 @@ void gameMouseRefresh()
             return;
         }
 
-        if (gGameMouseMode != GAME_MOUSE_MODE_MOVE) {
+        // SFALL: No hit chance while picking a party member's target
+        // (0x44B830).
+        if (gGameMouseMode != GAME_MOUSE_MODE_MOVE && !partyOrderAttackIsPicking()) {
             if (gGameMouseMode == GAME_MOUSE_MODE_ARROW) {
                 _gmouse_3d_last_move_time = v3;
                 _gmouse_3d_hover_test = true;
@@ -832,12 +837,13 @@ void gameMouseRefresh()
                 }
             } else if (gGameMouseMode == GAME_MOUSE_MODE_CROSSHAIR) {
                 Object* pointedObject = gameMouseGetObjectUnderCursor(OBJ_TYPE_CRITTER, false, gElevation);
+                bool valid = pointedObject != nullptr;
                 if (pointedObject == nullptr) {
                     pointedObject = gameMouseGetObjectUnderCursor(OBJ_TYPE_INVALID, false, gElevation);
-                    if (!objectIsDoor(pointedObject)) {
-                        pointedObject = nullptr;
-                    }
+                    valid = objectIsDoor(pointedObject);
                 }
+                // SFALL: HOOK_TARGETOBJECT (nullptr unless a target).
+                pointedObject = scriptHooks_TargetObject(false, valid, pointedObject);
 
                 if (pointedObject != nullptr) {
                     bool pointedObjectIsCritter = FrmId(pointedObject).objectType() == OBJ_TYPE_CRITTER;
@@ -1042,6 +1048,9 @@ int gameMouseBuildActionMenuItems(Object* targetObj, GameMouseActionMenuItem* ac
             if (_obj_action_can_talk_to(targetObj)) {
                 if (!isInCombat()) {
                     actionMenuItems[actionMenuItemsCount++] = GAME_MOUSE_ACTION_MENU_ITEM_TALK;
+                } else if (partyOrderAttackOffered(targetObj)) {
+                    // SFALL: Party order attack (0x44C4A7).
+                    actionMenuItems[actionMenuItemsCount++] = GAME_MOUSE_ACTION_MENU_ITEM_ORDER_ATTACK;
                 }
 
                 if (gameMouseLongPressUsesLootActionForCritter(targetObj)) {
@@ -1106,6 +1115,10 @@ void gameMouseExecuteActionMenuItem(Object* targetObj, GameMouseActionMenuItem m
         break;
     case GAME_MOUSE_ACTION_MENU_ITEM_TALK:
         actionTalk(gDude, targetObj);
+        break;
+    case GAME_MOUSE_ACTION_MENU_ITEM_ORDER_ATTACK:
+        // SFALL: Party order attack (0x44C75F).
+        partyOrderAttackPickTarget(targetObj);
         break;
     case GAME_MOUSE_ACTION_MENU_ITEM_USE:
         switch (FrmId(targetObj).objectType()) {
@@ -1233,15 +1246,12 @@ void _gmouse_handle_event(int mouseX, int mouseY, int mouseState)
 
         if (gGameMouseMode == GAME_MOUSE_MODE_CROSSHAIR) {
             Object* targetObj = gameMouseGetObjectUnderCursor(OBJ_TYPE_CRITTER, false, gElevation);
+            bool valid = targetObj != nullptr;
             if (targetObj == nullptr) {
                 targetObj = gameMouseGetObjectUnderCursor(OBJ_TYPE_INVALID, false, gElevation);
-                if (!objectIsDoor(targetObj)) {
-                    targetObj = nullptr;
-                }
+                valid = objectIsDoor(targetObj);
             }
-
-            if (targetObj != nullptr) {
-                playerAttack(targetObj);
+            if (playerAttack(targetObj, valid)) {
                 _gmouse_3d_hover_test = true;
                 gGameMouseLastY = mouseY;
                 gGameMouseLastX = mouseX;

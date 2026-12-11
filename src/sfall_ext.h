@@ -8,7 +8,7 @@ namespace fallout {
 
 void sfallLoadMods();
 bool sfallSaveGameData(File* stream);
-bool sfallLoadGameData(File* stream);
+bool sfallLoadGameData(File* stream, bool legacyCeObjectId = false);
 
 } // namespace fallout
 

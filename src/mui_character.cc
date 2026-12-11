@@ -2,10 +2,12 @@
 #include "mui_gameskin.h"
 #include "mui_icons.h"
 #include "mui_notify.h"
+#include "mui_pad.h"
 #include "mui_screens.h"
 #include "mui_skin.h"
 
 #include <algorithm>
+#include <cmath>
 #include <string>
 #include <vector>
 
@@ -17,8 +19,10 @@
 #include "fps_limiter.h"
 #include "game.h"
 #include "game_sound.h"
+#include "hero_appearance.h"
 #include "input.h"
 #include "kb.h"
+#include "memory.h"
 #include "object.h"
 #include "perk.h"
 #include "skill.h"
@@ -48,6 +52,7 @@ namespace {
     constexpr int kTextUntag = 197;
     constexpr int kTextTraits = 198;
     constexpr int kTextDerivedShort = 928;
+    constexpr int kTextLook = 1309;
 
     // Texts in `game\editor.msg`.
     constexpr int kEditorName = 106;
@@ -106,6 +111,8 @@ namespace {
         Skills,
         // Perks, karma, kills in game; traits in creation.
         Perks,
+        // SFALL: Hero Appearance - the player's look, in creation.
+        Look,
     };
 
     enum class Folder {
@@ -127,6 +134,20 @@ namespace {
         Trait,
         FolderEntry,
         Folder,
+        // A look of the Look tab (index into the looks).
+        Look,
+    };
+
+    // One look of the Look tab: its standing picture in each direction (the
+    // game's palette), its name and description.
+    struct LookTile {
+        int race = 0;
+        int style = 0;
+        std::string name;
+        std::string description;
+        std::vector<unsigned char> pixels[ROTATION_COUNT];
+        int width[ROTATION_COUNT] = {};
+        int height[ROTATION_COUNT] = {};
     };
 
     // Perk choice panel steps (see `CharacterEditorPerkStep`).
@@ -192,8 +213,21 @@ namespace {
         unsigned int now = 0;
         std::string cardKey;
         std::string perkCardKey;
+        // The Look tab's looks, for the player's sex and base art then.
+        std::vector<LookTile> looks;
+        int looksGender = -1;
+        int looksBase = -1;
 
         void select(Item newItem, int index);
+        // Whether creation has the Look tab (sfall's Hero Appearance, more
+        // than one look).
+        bool hasLookTab();
+        void refreshLooks();
+        // The look the player has now (index into the looks).
+        int currentLook();
+        void buildLook(MuiContext& ui, const MuiRect& rect);
+        // A look's picture turning slowly, fitted into [rect].
+        void drawLook(const LookTile& look, const MuiRect& rect);
         void showMistake(const std::string& text);
         void finish(int rc);
 
@@ -320,10 +354,169 @@ namespace {
                 return characterEditorGetTraitsCard();
             }
             return characterEditorGetFolderCard(static_cast<CharacterEditorFolder>(folder));
+        case Item::Look: {
+            CharacterEditorCard card;
+            refreshLooks();
+            if (itemIndex >= 0 && itemIndex < static_cast<int>(looks.size())) {
+                card.title = looks[itemIndex].name;
+                card.description = looks[itemIndex].description;
+            }
+            return card;
+        }
         case Item::None:
             break;
         }
         return CharacterEditorCard();
+    }
+
+    bool CharacterScreen::hasLookTab()
+    {
+        if (!creating || heroAppearanceCritterCount() == 0) {
+            return false;
+        }
+        refreshLooks();
+        return looks.size() > 1;
+    }
+
+    void CharacterScreen::refreshLooks()
+    {
+        int gender = critterGetStat(gDude, STAT_GENDER);
+        int base = static_cast<int>(_art_vault_guy_num);
+        if (gender == looksGender && base == looksBase) {
+            return;
+        }
+        looksGender = gender;
+        looksBase = base;
+        looks.clear();
+
+        for (const std::pair<int, int>& look : heroAppearanceLooks()) {
+            LookTile tile;
+            tile.race = look.first;
+            tile.style = look.second;
+            heroAppearanceDescribe(tile.race, tile.style, tile.name, tile.description);
+            if (tile.name.empty()) {
+                tile.name = std::to_string(tile.race) + "/" + std::to_string(tile.style);
+            }
+            Art* art = heroAppearanceLoadPreview(tile.race, tile.style);
+            if (art != nullptr) {
+                for (int rotation = 0; rotation < ROTATION_COUNT; rotation++) {
+                    int width = artGetWidth(art, 0, static_cast<Rotation>(rotation));
+                    int height = artGetHeight(art, 0, static_cast<Rotation>(rotation));
+                    unsigned char* data = artGetFrameData(art, 0, static_cast<Rotation>(rotation));
+                    if (data != nullptr && width > 0 && height > 0) {
+                        tile.pixels[rotation].assign(data, data + width * height);
+                        tile.width[rotation] = width;
+                        tile.height[rotation] = height;
+                    }
+                }
+                internal_free(art);
+            }
+            looks.push_back(std::move(tile));
+        }
+
+        // A new list (the other sex's looks): the card shows the look the
+        // player has.
+        if (item == Item::Look) {
+            itemIndex = currentLook();
+        }
+    }
+
+    int CharacterScreen::currentLook()
+    {
+        for (int index = 0; index < static_cast<int>(looks.size()); index++) {
+            if (looks[index].race == heroAppearanceRace() && looks[index].style == heroAppearanceStyle()) {
+                return index;
+            }
+        }
+        return 0;
+    }
+
+    void CharacterScreen::drawLook(const LookTile& look, const MuiRect& rect)
+    {
+        // One direction after the other, as sfall's window turns the hero.
+        int rotation = static_cast<int>((now / 700) % ROTATION_COUNT);
+        if (look.pixels[rotation].empty()) {
+            rotation = 0;
+        }
+        if (look.pixels[rotation].empty()) {
+            return;
+        }
+        std::string key = "character.look." + std::to_string(look.race) + "." + std::to_string(look.style) + "." + std::to_string(looksGender) + "." + std::to_string(looksBase) + "." + std::to_string(rotation);
+        SDL_Texture* texture = muiIndexedTexture(key, look.pixels[rotation].data(), look.width[rotation], look.height[rotation], 1);
+        if (texture == nullptr) {
+            return;
+        }
+        // Whole pixels (crisp), the same scale for every direction: by the
+        // tallest one, so the figure doesn't jump while it turns.
+        int tallest = 1;
+        int widest = 1;
+        for (int index = 0; index < ROTATION_COUNT; index++) {
+            tallest = std::max(tallest, look.height[index]);
+            widest = std::max(widest, look.width[index]);
+        }
+        float scale = std::floor(std::min(rect.w / widest, rect.h / tallest));
+        if (scale < 1.0f) {
+            scale = std::min(rect.w / widest, rect.h / tallest);
+        }
+        float width = look.width[rotation] * scale;
+        float height = look.height[rotation] * scale;
+        // Standing on the rect's floor, centered.
+        muiDrawTexture(texture, { rect.centerX() - width / 2.0f, rect.bottom() - height, width, height });
+    }
+
+    // Every look as a tile with its picture turning and its name; a tap takes
+    // it (sfall's set_hero_race / set_hero_style).
+    void CharacterScreen::buildLook(MuiContext& ui, const MuiRect& rect)
+    {
+        const MuiTheme& theme = muiTheme();
+        refreshLooks();
+        int chosen = currentLook();
+
+        float gap = ui.dp(8.0f);
+        int count = static_cast<int>(looks.size());
+        // All in one row when they fit at a usable size, else two rows.
+        int columns = count;
+        float tileWidth = (rect.w - gap * (columns - 1)) / columns;
+        if (tileWidth < ui.dp(90.0f) && count > 3) {
+            columns = (count + 1) / 2;
+            tileWidth = (rect.w - gap * (columns - 1)) / columns;
+        }
+        int rows = (count + columns - 1) / columns;
+        float tileHeight = std::min((rect.h - gap * (rows - 1)) / rows, tileWidth * 1.4f);
+        float labelSize = ui.dp(16.0f);
+        float labelHeight = muiLineHeight(labelSize) + ui.dp(6.0f);
+
+        for (int index = 0; index < count; index++) {
+            const LookTile& look = looks[index];
+            int column = index % columns;
+            int rowIndex = index / columns;
+            MuiRect tile = { rect.x + column * (tileWidth + gap), rect.y + rowIndex * (tileHeight + gap), tileWidth, tileHeight };
+
+            std::string id = "character.look." + std::to_string(index);
+            bool pressed;
+            bool tapped = ui.touchable(id, tile, &pressed);
+            bool selected = index == chosen;
+            muiFillRoundRect(tile, ui.dp(6.0f), pressed ? theme.buttonPressed : (selected ? theme.buttonPrimary : theme.button));
+            muiStrokeRoundRect(tile, ui.dp(6.0f), ui.dp(selected ? 2.0f : 1.0f), selected ? theme.accent : theme.buttonBorder);
+
+            MuiRect picture = { tile.x + ui.dp(10.0f), tile.y + ui.dp(10.0f), tile.w - ui.dp(20.0f), tile.h - labelHeight - ui.dp(14.0f) };
+            drawLook(look, picture);
+
+            std::u32string label = gameText(look.name.c_str());
+            float size = muiFitTextSize(label, tile.w - ui.dp(8.0f), labelSize, ui.dp(9.0f));
+            muiDrawTextAligned(label, { tile.x + ui.dp(4.0f), tile.bottom() - labelHeight, tile.w - ui.dp(8.0f), labelHeight }, size, selected ? theme.buttonPrimaryText : theme.buttonText, MuiAlign::Center, MuiAlign::Center);
+
+            if (tapped) {
+                _gsound_red_butt_press(-1, 0);
+                if (look.race != heroAppearanceRace()) {
+                    heroAppearanceSetRace(look.race);
+                }
+                if (look.style != heroAppearanceStyle()) {
+                    heroAppearanceSetStyle(look.style);
+                }
+                select(Item::Look, index);
+            }
+        }
     }
 
     void CharacterScreen::build(MuiContext& ui)
@@ -674,10 +867,15 @@ namespace {
             { Tab::Stats, "character.tab.stats", ceText(kTextStats, "Stats") },
             { Tab::Skills, "character.tab.skills", skillsLabel },
             { Tab::Perks, "character.tab.perks", perksLabel },
+            { Tab::Look, "character.tab.look", ceText(kTextLook, "Look") },
         };
 
-        float tabWidth = (inner.w - gap * 2.0f) / 3.0f;
-        for (int index = 0; index < 3; index++) {
+        int tabCount = hasLookTab() ? 4 : 3;
+        if (tab == Tab::Look && tabCount == 3) {
+            tab = Tab::Stats;
+        }
+        float tabWidth = (inner.w - gap * (tabCount - 1)) / tabCount;
+        for (int index = 0; index < tabCount; index++) {
             const TabInfo& info = tabs[index];
             MuiRect tabRect = { inner.x + index * (tabWidth + gap), inner.y, tabWidth, tabHeight };
             bool active = info.tab == tab;
@@ -709,6 +907,9 @@ namespace {
                 case Tab::Perks:
                     select(Item::Folder, 0);
                     break;
+                case Tab::Look:
+                    select(Item::Look, currentLook());
+                    break;
                 }
             }
         }
@@ -720,6 +921,9 @@ namespace {
             break;
         case Tab::Skills:
             buildSkills(ui, area);
+            break;
+        case Tab::Look:
+            buildLook(ui, area);
             break;
         case Tab::Perks:
             if (creating) {
@@ -1125,6 +1329,9 @@ namespace {
                 detail = number(entry.count);
             } else if (entry.maxRank > 1) {
                 detail = number(entry.rank) + U"/" + number(entry.maxRank);
+            } else if (entry.rank > 1) {
+                // sfall's fake perks: a rank, no maximum.
+                detail = number(entry.rank);
             }
 
             float detailWidth = detail.empty() ? 0.0f : muiTextWidth(detail, size) + padding;
@@ -1207,6 +1414,12 @@ namespace {
         }
 
         float y = content.y;
+        // A look: its picture turning, in color, above the text.
+        if (item == Item::Look && itemIndex >= 0 && itemIndex < static_cast<int>(looks.size())) {
+            float pictureHeight = content.h * 0.42f;
+            drawLook(looks[itemIndex], { content.x, y, content.w, pictureHeight });
+            y += pictureHeight + ui.dp(8.0f);
+        }
         int width;
         int height;
         SDL_Texture* picture = card.frmId.fid() != -1 ? muiLineArtTexture(card.frmId, &width, &height) : nullptr;

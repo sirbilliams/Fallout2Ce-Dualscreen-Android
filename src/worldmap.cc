@@ -48,6 +48,7 @@
 #include "random.h"
 #include "scripts.h"
 #include "settings.h"
+#include "sfall_config.h"
 #include "sfall_global_scripts.h"
 #include "sfall_script_hooks.h"
 #include "skill.h"
@@ -5112,6 +5113,16 @@ static void wmInterfaceScrollTabsStart(int delta)
     int tabsScrollMaxOffsetY = std::max(0,
         wmGenData.tabsBackgroundFrmImage.getHeight() - (WM_TOWN_LIST_HEIGHT + 52));
 
+    // SFALL: ddraw.ini [Misc] WorldMapSlots (1..127, at least 7): the list
+    // scrolls to its last slot (mods with a taller WMTABS.frm). Never past
+    // the art (the list draws from a slot below the offset).
+    int worldMapSlots = sfallConfigInt(SFALL_CONFIG_MISC_KEY, "WorldMapSlots", 0);
+    if (worldMapSlots > 0 && worldMapSlots < 128) {
+        int slotsMax = (std::max(worldMapSlots, WM_TOWN_LIST_VISIBLE_SLOT_COUNT) - WM_TOWN_LIST_VISIBLE_SLOT_COUNT) * WM_TOWN_LIST_SLOT_HEIGHT;
+        int artMax = wmGenData.tabsBackgroundFrmImage.getHeight() - (WM_TOWN_LIST_SLOT_HEIGHT + WM_TOWN_LIST_HEIGHT);
+        tabsScrollMaxOffsetY = std::max(0, std::min(slotsMax, artMax));
+    }
+
     // SFALL: Fix world map cities list scrolling bug that might leave buttons
     // in the disabled state.
     if (delta >= 0) {
@@ -5200,6 +5211,12 @@ static int wmPartyClickRadius()
 
 static int wmInterfaceInit()
 {
+    // SFALL: CarPlacedTileFix - the car isn't lost when the player entered a
+    // location by the Town/World button and leaves on foot.
+    if (sfallConfigInt(SFALL_CONFIG_MISC_KEY, "CarPlacedTileFix", 0) != 0 && GVAR_CAR_PLACED_TILE < gGameGlobalVarsLength) {
+        gGameGlobalVars[GVAR_CAR_PLACED_TILE] = -1;
+    }
+
     wmLastRndTime = getTicks();
 
     // SFALL: Fix default worldmap font.

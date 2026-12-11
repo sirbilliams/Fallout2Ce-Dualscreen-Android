@@ -22,6 +22,7 @@
 #include "message.h"
 #include "obj_types.h"
 #include "object.h"
+#include "party_control.h"
 #include "party_member.h"
 #include "platform_compat.h"
 #include "proto.h"
@@ -314,7 +315,10 @@ int critterAdjustPoison(Object* critter, int amount)
 {
     MessageListItem messageListItem;
 
-    if (critter != gDude) {
+    // SFALL: The player by proto (sfall CritterPoison), so poison stays his
+    // while a critter is controlled.
+    Object* player = partyControlRealDude();
+    if (critter != player) {
         return -1;
     }
 
@@ -322,7 +326,7 @@ int critterAdjustPoison(Object* critter, int amount)
         // Take poison resistance into account.
         amount -= amount * critterGetStat(critter, STAT_POISON_RESISTANCE) / 100;
     } else {
-        if (gDude->data.critter.poison <= 0) {
+        if (player->data.critter.poison <= 0) {
             // Critter is not poisoned and we're want to decrease it even
             // further, which makes no sense.
             return 0;
@@ -334,7 +338,7 @@ int critterAdjustPoison(Object* critter, int amount)
         critter->data.critter.poison = newPoison;
 
         queueClearByEventType(EVENT_TYPE_POISON, nullptr);
-        queueAddEvent(10 * (505 - 5 * newPoison), gDude, nullptr, EVENT_TYPE_POISON);
+        queueAddEvent(10 * (505 - 5 * newPoison), player, nullptr, EVENT_TYPE_POISON);
 
         // You have been poisoned!
         messageListItem.num = 3000;
@@ -353,7 +357,7 @@ int critterAdjustPoison(Object* critter, int amount)
         displayMonitorAddMessage(messageListItem.text);
     }
 
-    if (critter == gDude) {
+    if (critter == player) {
         indicatorBarRefresh();
     }
 
@@ -363,7 +367,8 @@ int critterAdjustPoison(Object* critter, int amount)
 // 0x42D318 critter_check_poison
 int poisonEventProcess(Object* obj, void* data)
 {
-    if (obj != gDude) {
+    // SFALL: The player by proto (sfall CritterPoison).
+    if (obj != partyControlRealDude()) {
         return 0;
     }
 
@@ -399,14 +404,15 @@ int critterAdjustRadiation(Object* obj, int amount)
 {
     MessageListItem messageListItem;
 
-    if (obj != gDude) {
+    // SFALL: The player by proto (sfall CritterPoison).
+    if (obj != partyControlRealDude()) {
         return -1;
     }
 
     amount = scriptHooks_AdjustRads(obj, amount);
 
     Proto* proto;
-    protoGetProto(gDude, &proto);
+    protoGetProto(obj, &proto);
 
     if (amount > 0) {
         amount -= critterGetStat(obj, STAT_RADIATION_RESISTANCE) * amount / 100;
@@ -419,13 +425,13 @@ int critterAdjustRadiation(Object* obj, int amount)
     if (amount > 0) {
         Object* geigerCounter = nullptr;
 
-        Object* item1 = critterGetItem1(gDude);
+        Object* item1 = critterGetItem1(obj);
         const ProtoId item1ProtoId = ProtoId(item1);
         if (item1ProtoId == ItemProtoTypeId::GeigerCounter || item1ProtoId == ItemProtoTypeId::ActivatedGeigerCounter) {
             geigerCounter = item1;
         }
 
-        Object* item2 = critterGetItem2(gDude);
+        Object* item2 = critterGetItem2(obj);
         const ProtoId item2ProtoId = ProtoId(item2);
         if (item2ProtoId == ItemProtoTypeId::GeigerCounter || item2ProtoId == ItemProtoTypeId::ActivatedGeigerCounter) {
             geigerCounter = item2;
@@ -473,7 +479,8 @@ int critterAdjustRadiation(Object* obj, int amount)
 // note: original ASM always returned 0
 int critterCheckRadiationEvent(Object* obj)
 {
-    if (obj != gDude) {
+    // SFALL: The player by proto (sfall CritterPoison).
+    if (obj != partyControlRealDude()) {
         return 0;
     }
 
@@ -803,6 +810,9 @@ void critterKill(Object* critter, AnimationType anim, bool refreshRect)
         return;
     }
 
+    if (critter == gDude || critter == partyControlRealDude()) {
+        partyControlEnd();
+    }
     int elevation = critter->elevation;
 
     critter->data.critter.hp = 0;
@@ -897,7 +907,7 @@ void critterKill(Object* critter, AnimationType anim, bool refreshRect)
         tileWindowRefreshRect(&updatedRect, elevation);
     }
 
-    if (critter == gDude) {
+    if (critter == partyControlRealDude()) {
         endgameSetupDeathEnding(ENDGAME_DEATH_ENDING_REASON_DEATH);
         _game_user_wants_to_quit = GAME_QUIT_REQUEST_MAIN_MENU;
     }
@@ -1182,6 +1192,8 @@ void dudeDisableState(DudeState state)
 
     if (state == DUDE_STATE_SNEAKING) {
         queueRemoveEventsByType(gDude, EVENT_TYPE_SNEAK);
+        // SFALL: Party control - its saved sneak state goes too.
+        partyControlSneakTurnedOff();
     }
 
     indicatorBarRefresh();
@@ -1266,6 +1278,17 @@ bool dudeHasState(DudeState state)
     }
 
     return (proto->critter.data.flags & flags) != CRITTER_NONE;
+}
+
+// SFALL: Party control - each controlled critter keeps its own.
+int dudeGetSneakWorking()
+{
+    return _sneak_working;
+}
+
+void dudeSetSneakWorking(int working)
+{
+    _sneak_working = working;
 }
 
 // 0x42E32C critter_sneak_check

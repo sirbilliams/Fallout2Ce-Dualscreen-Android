@@ -30,6 +30,8 @@ enum Hand : int {
 typedef void InventoryPrintItemDescriptionHandler(const char* string);
 
 void inventoryResetDude();
+Object* inventoryGetDude();
+void inventorySetDude(Object* critter, int pid);
 void inventorySetDude(Object* obj, const ProtoId& protoId);
 void inventoryOpen();
 
@@ -89,6 +91,8 @@ Object* inventoryItemByIndex(Object* obj, int index);
 // Makes critter equip a given item in a given hand slot with an animation.
 // 0 - left hand, 1 - right hand. If item is armor, hand value is ignored.
 int inventoryEquip(Object* critter, Object* item, Hand hand);
+// Milliseconds between the inventory portrait's turns.
+unsigned int inventoryPcRotationDelay();
 // Same as inven_wield but allows to wield item without animation.
 int inventoryEquipFunc(Object* critter, Object* item, Hand hand, bool animate);
 // Makes critter unequip an item in a given hand slot with an animation.
@@ -247,6 +251,21 @@ void inventoryQueueAction(const InventoryAction& action);
 void inventoryRequestClose();
 // Turns the character view (the screen turns it by swipes).
 void inventorySetBodyRotation(int rotation);
+
+// sfall's raw memory opcodes at the inventory's 1.02d addresses
+// (sfall_memory_map.h).
+// curr_stack, target_curr_stack: how many bags deep each side is.
+int inventoryBagDepth();
+int inventoryTargetBagDepth();
+// i_fid, curr_rot: the player portrait's art and rotation.
+int inventoryGetBodyFid();
+void inventorySetBodyFid(int fid);
+int inventoryGetBodyRotation();
+// container_exit, display_body.
+bool inventoryTransactionActive();
+int inventoryGetCurrentSize(Object* object);
+void inventoryContainerExit(int keyCode, int inventoryWindowType);
+void inventoryDisplayBody(int fid, int inventoryWindowType);
 // Dropping [item] on [target] does something (puts it into a container,
 // loads ammo into a weapon).
 bool inventoryCanDropOnto(Object* item, Object* target);

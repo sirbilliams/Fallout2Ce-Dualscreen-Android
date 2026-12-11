@@ -14,10 +14,12 @@
 #include "dialog.h"
 #include "game.h"
 #include "game_movie.h"
+#include "hero_appearance.h"
 #include "interface.h"
 #include "map.h"
 #include "memory.h"
 #include "object.h"
+#include "party_control.h"
 #include "perk.h"
 #include "settings.h"
 #include "skill.h"
@@ -357,6 +359,11 @@ char* protoGetMessage(const ProtoId& protoId, int message)
 char* protoGetName(const ProtoId& protoId)
 {
     if (protoId == CritterProtoTypeId::Dude) {
+        // SFALL: Party control - the player's own name.
+        const char* realName = partyControlRealDudeName();
+        if (realName != nullptr) {
+            return const_cast<char*>(realName);
+        }
         return critterGetName(gDude);
     }
 
@@ -885,7 +892,8 @@ int _proto_dude_update_gender()
         frmId = _art_vault_person_nums[nativeLook][GENDER_FEMALE];
     }
 
-    _art_vault_guy_num = frmId;
+    // SFALL: Hero Appearance - the player's own copy of his base art.
+    _art_vault_guy_num = static_cast<CritterFrameId>(heroAppearanceFidUp(CritterFrmId(frmId).fid()) & 0xFFF);
 
     if (critterGetArmor(gDude) == nullptr) {
         WeaponAnimation weaponAnimationCode = WeaponAnimation::None;
@@ -2239,6 +2247,9 @@ int _ResetPlayer()
     perksReset();
     traitsReset();
     critterUpdateDerivedStats(gDude);
+
+    // SFALL: Hero Appearance - a new player has the default look.
+    heroAppearanceReset();
     return 0;
 }
 

@@ -58,6 +58,10 @@ int xfileClose(XFile* stream)
     case XFILE_TYPE_GZFILE:
         rc = gzclose(stream->gzfile);
         break;
+    case XFILE_TYPE_MEMORY:
+        delete stream->memory;
+        rc = 0;
+        break;
     default:
         rc = fclose(stream->file);
         break;
@@ -68,6 +72,84 @@ int xfileClose(XFile* stream)
     free(stream);
 
     return rc;
+}
+
+// CE: sfall's virtual files, served by fileOpen (db.cc).
+XFile* xfileOpenMemory(std::shared_ptr<std::vector<unsigned char>> data)
+{
+    XFile* stream = (XFile*)malloc(sizeof(*stream));
+    if (stream == nullptr) {
+        return nullptr;
+    }
+    memset(stream, 0, sizeof(*stream));
+    stream->type = XFILE_TYPE_MEMORY;
+    stream->memory = new XMemoryFile();
+    stream->memory->data = std::move(data);
+    return stream;
+}
+
+// [filePath] (relative) from the first of [head]'s bases that has it, into
+// [stream] (its file - nullptr when none has it). [path] - the path opened.
+static void xfileOpenInBases(const XBase* head, const char* filePath, const char* mode, XFile* stream, char* path, size_t pathSize)
+{
+    const XBase* curr = head;
+    while (curr != nullptr) {
+        if (curr->isDbase) {
+            // Attempt to open dfile stream from dbase.
+            stream->dfile = dfileOpen(curr->dbase, filePath, mode);
+            if (stream->dfile != nullptr) {
+                stream->type = XFILE_TYPE_DFILE;
+                snprintf(path, pathSize, "%s", filePath);
+                return;
+            }
+        } else {
+            // Build path relative to directory-based xbase.
+            snprintf(path, pathSize, "%s\\%s", curr->path, filePath);
+
+            // Attempt to open plain stream.
+            stream->file = compat_fopen(path, mode);
+            if (stream->file != nullptr) {
+                stream->type = XFILE_TYPE_FILE;
+                return;
+            }
+        }
+        curr = curr->next;
+    }
+}
+
+// A plain stream that is gzipped is reopened as such.
+static void xfileCheckGzip(XFile* stream, const char* path, const char* mode)
+{
+    if (stream->type == XFILE_TYPE_FILE) {
+        int ch1 = fgetc(stream->file);
+        int ch2 = fgetc(stream->file);
+        if (ch1 == 0x1F && ch2 == 0x8B) {
+            fclose(stream->file);
+            stream->type = XFILE_TYPE_GZFILE;
+            stream->gzfile = compat_gzopen(path, mode);
+        } else {
+            rewind(stream->file);
+        }
+    }
+}
+
+XFile* xfileOpenFromBases(const XBase* head, const char* filePath, const char* mode)
+{
+    XFile* stream = (XFile*)malloc(sizeof(*stream));
+    if (stream == nullptr) {
+        return nullptr;
+    }
+    memset(stream, 0, sizeof(*stream));
+
+    char path[COMPAT_MAX_PATH];
+    xfileOpenInBases(head, filePath, mode, stream, path, sizeof(path));
+    if (stream->file == nullptr) {
+        free(stream);
+        return nullptr;
+    }
+
+    xfileCheckGzip(stream, path, mode);
+    return stream;
 }
 
 // 0x4DEE2C xfopen
@@ -102,29 +184,7 @@ XFile* xfileOpen(const char* filePath, const char* mode)
     } else {
         // [filePath] is a relative path. Loop thru open xbases and attempt to
         // open [filePath] from appropriate xbase.
-        XBase* curr = gXbaseHead;
-        while (curr != nullptr) {
-            if (curr->isDbase) {
-                // Attempt to open dfile stream from dbase.
-                stream->dfile = dfileOpen(curr->dbase, filePath, mode);
-                if (stream->dfile != nullptr) {
-                    stream->type = XFILE_TYPE_DFILE;
-                    snprintf(path, sizeof(path), "%s", filePath);
-                    break;
-                }
-            } else {
-                // Build path relative to directory-based xbase.
-                snprintf(path, sizeof(path), "%s\\%s", curr->path, filePath);
-
-                // Attempt to open plain stream.
-                stream->file = compat_fopen(path, mode);
-                if (stream->file != nullptr) {
-                    stream->type = XFILE_TYPE_FILE;
-                    break;
-                }
-            }
-            curr = curr->next;
-        }
+        xfileOpenInBases(gXbaseHead, filePath, mode, stream, path, sizeof(path));
 
         if (stream->file == nullptr) {
             // File was not opened during the loop above. Attempt to open file
@@ -193,6 +253,9 @@ int xfilePrintFormattedArgs(XFile* stream, const char* format, va_list args)
     case XFILE_TYPE_GZFILE:
         rc = gzvprintf(stream->gzfile, format, args);
         break;
+    case XFILE_TYPE_MEMORY:
+        rc = -1;
+        break;
     default:
         rc = vfprintf(stream->file, format, args);
         break;
@@ -214,6 +277,9 @@ int xfileReadChar(XFile* stream)
         break;
     case XFILE_TYPE_GZFILE:
         ch = gzgetc(stream->gzfile);
+        break;
+    case XFILE_TYPE_MEMORY:
+        ch = xmemReadChar(stream->memory);
         break;
     default:
         ch = fgetc(stream->file);
@@ -239,6 +305,9 @@ char* xfileReadString(char* string, int size, XFile* stream)
     case XFILE_TYPE_GZFILE:
         result = compat_gzgets(stream->gzfile, string, size);
         break;
+    case XFILE_TYPE_MEMORY:
+        result = xmemReadString(stream->memory, string, size);
+        break;
     default:
         result = compat_fgets(string, size, stream->file);
         break;
@@ -260,6 +329,9 @@ int xfileWriteChar(int ch, XFile* stream)
         break;
     case XFILE_TYPE_GZFILE:
         rc = gzputc(stream->gzfile, ch);
+        break;
+    case XFILE_TYPE_MEMORY:
+        rc = EOF;
         break;
     default:
         rc = fputc(ch, stream->file);
@@ -283,6 +355,9 @@ int xfileWriteString(const char* string, XFile* stream)
         break;
     case XFILE_TYPE_GZFILE:
         rc = gzputs(stream->gzfile, string);
+        break;
+    case XFILE_TYPE_MEMORY:
+        rc = EOF;
         break;
     default:
         rc = fputs(string, stream->file);
@@ -318,6 +393,9 @@ size_t xfileRead(void* ptr, size_t size, size_t count, XFile* stream)
             elementsRead = bytesRead > 0 ? static_cast<size_t>(bytesRead) / size : 0;
         }
         break;
+    case XFILE_TYPE_MEMORY:
+        elementsRead = xmemRead(stream->memory, ptr, size, count);
+        break;
     default:
         elementsRead = fread(ptr, size, count, stream->file);
         break;
@@ -346,6 +424,9 @@ size_t xfileWrite(const void* ptr, size_t size, size_t count, XFile* stream)
         // parameters this function can return wrong result.
         elementsWritten = gzwrite(stream->gzfile, ptr, size * count);
         break;
+    case XFILE_TYPE_MEMORY:
+        elementsWritten = 0;
+        break;
     default:
         elementsWritten = fwrite(ptr, size, count, stream->file);
         break;
@@ -367,6 +448,9 @@ int xfileSeek(XFile* stream, long offset, int origin)
         break;
     case XFILE_TYPE_GZFILE:
         result = gzseek(stream->gzfile, offset, origin);
+        break;
+    case XFILE_TYPE_MEMORY:
+        result = xmemSeek(stream->memory, offset, origin);
         break;
     default:
         result = fseek(stream->file, offset, origin);
@@ -390,6 +474,9 @@ long xfileTell(XFile* stream)
     case XFILE_TYPE_GZFILE:
         pos = gztell(stream->gzfile);
         break;
+    case XFILE_TYPE_MEMORY:
+        pos = xmemTell(stream->memory);
+        break;
     default:
         pos = ftell(stream->file);
         break;
@@ -410,6 +497,9 @@ void xfileRewind(XFile* stream)
     case XFILE_TYPE_GZFILE:
         gzrewind(stream->gzfile);
         break;
+    case XFILE_TYPE_MEMORY:
+        xmemSeek(stream->memory, 0, SEEK_SET);
+        break;
     default:
         rewind(stream->file);
         break;
@@ -429,6 +519,9 @@ int xfileEof(XFile* stream)
         break;
     case XFILE_TYPE_GZFILE:
         rc = gzeof(stream->gzfile);
+        break;
+    case XFILE_TYPE_MEMORY:
+        rc = xmemEof(stream->memory);
         break;
     default:
         rc = feof(stream->file);
@@ -451,6 +544,9 @@ long xfileGetSize(XFile* stream)
         break;
     case XFILE_TYPE_GZFILE:
         fileSize = 0;
+        break;
+    case XFILE_TYPE_MEMORY:
+        fileSize = xmemSize(stream->memory);
         break;
     default:
         fileSize = getFileSize(stream->file);

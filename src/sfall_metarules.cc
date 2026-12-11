@@ -29,6 +29,7 @@
 #include "object.h"
 #include "opcode_context.h"
 #include "options.h"
+#include "party_control.h"
 #include "party_member.h"
 #include "pipboy.h"
 #include "platform_compat.h"
@@ -813,6 +814,9 @@ static void mf_objects_in_radius(OpcodeContext& ctx);
 static void mf_opcode_exists(OpcodeContext& ctx);
 static void mf_outlined_object(OpcodeContext& ctx);
 static void mf_real_dude_obj(OpcodeContext& ctx);
+static void mf_set_dude_obj(OpcodeContext& ctx);
+static void mf_exec_map_update_scripts(OpcodeContext& ctx);
+static void mf_get_current_inven_size(OpcodeContext& ctx);
 static void mf_remove_timer_event(OpcodeContext& ctx);
 static void mf_remove_wm_town_names(OpcodeContext& ctx);
 static void mf_rest_option_msgs(OpcodeContext& ctx);
@@ -868,11 +872,11 @@ const MetaruleInfo kMetarules[] = {
     { "draw_image", mf_draw_image, 1, 5, -1, { ARG_INTSTR, ARG_INT, ARG_INT, ARG_INT, ARG_INT } },
     { "draw_image_scaled", mf_draw_image_scaled, 1, 6, -1, { ARG_INTSTR, ARG_INT, ARG_INT, ARG_INT, ARG_INT, ARG_INT } },
     { "encounter_detection", mf_encounter_detection, 1, 1, -1, { ARG_INT } },
-    // {"exec_map_update_scripts",   mf_exec_map_update_scripts,   0, 0},
+    { "exec_map_update_scripts", mf_exec_map_update_scripts, 0, 0 },
     { "floor2", mf_floor2, 1, 1, 0, { ARG_NUMBER } },
     // {"get_can_rest_on_map",       mf_get_rest_on_map,           2, 2, -1, {ARG_INT, ARG_INT}},
     { "get_combat_free_move", mf_get_combat_free_move, 0, 0 },
-    // {"get_current_inven_size",    mf_get_current_inven_size,    1, 1,  0, {ARG_OBJECT}},
+    { "get_current_inven_size", mf_get_current_inven_size, 1, 1, 0, { ARG_OBJECT } },
     { "get_cursor_mode", mf_get_cursor_mode, 0, 0 },
     { "get_flags", mf_get_flags, 1, 1, 0, { ARG_OBJECT } },
     { "get_ini_config", mf_get_ini_config, 2, 2, 0, { ARG_STRING, ARG_INT } },
@@ -924,7 +928,8 @@ const MetaruleInfo kMetarules[] = {
     { "set_combat_free_move", mf_set_combat_free_move, 1, 1, -1, { ARG_INT } },
     { "set_cursor_mode", mf_set_cursor_mode, 1, 1, -1, { ARG_INT } },
     // {"set_drugs_data",            mf_set_drugs_data,            3, 3, -1, {ARG_INT, ARG_INT, ARG_INT}},
-    // {"set_dude_obj",              mf_set_dude_obj,              1, 1, -1, {ARG_INT}},
+    // sfall: ARG_INT, objects being ints there.
+    { "set_dude_obj", mf_set_dude_obj, 1, 1, -1, { ARG_ANY } },
     // {"set_fake_perk_npc",         mf_set_fake_perk_npc,         5, 5, -1, {ARG_OBJECT, ARG_STRING, ARG_INT, ARG_INT, ARG_STRING}},
     // {"set_fake_trait_npc",        mf_set_fake_trait_npc,        5, 5, -1, {ARG_OBJECT, ARG_STRING, ARG_INT, ARG_INT, ARG_STRING}},
     { "set_flags", mf_set_flags, 2, 2, -1, { ARG_OBJECT, ARG_INT } },
@@ -1873,7 +1878,40 @@ void mf_outlined_object(OpcodeContext& ctx)
 
 void mf_real_dude_obj(OpcodeContext& ctx)
 {
-    ctx.setReturn(gDude);
+    ctx.setReturn(partyControlRealDude());
+}
+
+// The critter becomes the dude; the player (or 0) gives control back.
+void mf_set_dude_obj(OpcodeContext& ctx)
+{
+    if (ctx.arg(0).isInt() && ctx.arg(0).asInt() != 0) {
+        ctx.printError("%s() - the object is not a critter.", ctx.name());
+        ctx.setReturn(-1);
+        return;
+    }
+    Object* object = ctx.arg(0).isInt() ? nullptr : ctx.arg(0).asObject();
+    if (object != nullptr && (!objectIsOnMap(object) || ProtoId(object).objectType() != OBJ_TYPE_CRITTER)) {
+        ctx.printError("%s() - the object is not a critter on the map.", ctx.name());
+        ctx.setReturn(-1);
+        return;
+    }
+    if (!partyControlSwitchToCritter(object)) {
+        ctx.printError("%s() - cannot switch while an inventory transaction is open.", ctx.name());
+        ctx.setReturn(-1);
+    }
+}
+
+// The map's and its objects' map_update_p_proc now (and global scripts').
+void mf_exec_map_update_scripts(OpcodeContext& ctx)
+{
+    scriptsExecMapUpdateScripts(SCRIPT_PROC_MAP_UPDATE);
+}
+
+// The size of what [object] carries, its equipped items too (while the
+// inventory screen has them out of the list), as sfall's item_total_size.
+void mf_get_current_inven_size(OpcodeContext& ctx)
+{
+    ctx.setReturn(inventoryGetCurrentSize(ctx.arg(0).asObject()));
 }
 
 void mf_set_combat_free_move(OpcodeContext& ctx)

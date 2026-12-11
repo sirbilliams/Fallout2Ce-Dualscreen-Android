@@ -5,8 +5,12 @@
 
 #include <zlib.h>
 
+#include <memory>
+#include <vector>
+
 #include "dfile.h"
 #include "platform_compat.h"
+#include "xfile_memory.h"
 
 namespace fallout {
 
@@ -14,6 +18,8 @@ typedef enum XFileType {
     XFILE_TYPE_FILE,
     XFILE_TYPE_DFILE,
     XFILE_TYPE_GZFILE,
+    // CE: sfall's virtual files (read-only).
+    XFILE_TYPE_MEMORY,
 } XFileType;
 
 // A universal database of files.
@@ -40,6 +46,7 @@ typedef struct XFile {
         FILE* file;
         DFile* dfile;
         gzFile gzfile;
+        XMemoryFile* memory;
     };
 } XFile;
 
@@ -50,6 +57,11 @@ typedef struct XList {
 
 int xfileClose(XFile* stream);
 XFile* xfileOpen(const char* filename, const char* mode);
+// CE: [filePath] (relative) from [head]'s bases only (sfall's Hero
+// Appearance looks); nullptr when none has it.
+XFile* xfileOpenFromBases(const XBase* head, const char* filePath, const char* mode);
+// CE: A stream reading [data] (sfall_filesystem.h).
+XFile* xfileOpenMemory(std::shared_ptr<std::vector<unsigned char>> data);
 int xfilePrintFormatted(XFile* xfile, const char* format, ...);
 int xfilePrintFormattedArgs(XFile* stream, const char* format, va_list args);
 int xfileReadChar(XFile* stream);

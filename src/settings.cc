@@ -371,6 +371,7 @@ void initSettingsRegistry(bool isMapper)
     SETTING(perf_log);
     SETTING(touch_log);
     SETTING(action_log);
+    SETTING(scan_unimplemented);
     SETTING(show_tile_num);
     SETTING(show_script_messages);
     SETTING(show_load_info);

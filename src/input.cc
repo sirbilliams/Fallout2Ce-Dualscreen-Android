@@ -25,6 +25,7 @@
 #include "mui.h"
 #include "mui_pad.h"
 #include "settings.h"
+#include "sfall_config.h"
 #include "sfall_kb_helpers.h"
 #include "sfall_script_hooks.h"
 #include "svga.h"
@@ -1159,6 +1160,16 @@ void _GNW95_process_message()
             // ignored).
             if (e.type == SDL_MOUSEBUTTONDOWN || e.type == SDL_MOUSEBUTTONUP) {
                 inputRunMouseClickHook(e.button.button, e.type == SDL_MOUSEBUTTONDOWN);
+
+                // SFALL: ddraw.ini [Input] MiddleMouse - a middle click
+                // presses that key (a DirectX scancode; sfall's default B
+                // toggles the active item, 0 - nothing).
+                if (e.type == SDL_MOUSEBUTTONDOWN && e.button.button == SDL_BUTTON_MIDDLE) {
+                    int middleMouseKey = sfallConfigInt("Input", "MiddleMouse", 0);
+                    if (middleMouseKey > 0) {
+                        sfall_kb_press_key(middleMouseKey);
+                    }
+                }
             }
             handleMouseEvent(&e);
 #endif

@@ -22,6 +22,7 @@
 #include "game_movie.h"
 #include "game_sound.h"
 #include "geometry.h"
+#include "hero_appearance.h"
 #include "interface.h"
 #include "item.h"
 #include "light.h"
@@ -30,7 +31,9 @@
 #include "map_defs.h"
 #include "object.h"
 #include "palette.h"
+#include "party_control.h"
 #include "party_member.h"
+#include "party_order_attack.h"
 #include "perk.h"
 #include "proto.h"
 #include "proto_instance.h"
@@ -104,6 +107,8 @@ typedef enum Metarule3 {
     METARULE3_CAR_OUT_OF_FUEL = 110,
     // probably returns city index
     METARULE3_MAP_GET_LOAD_AREA = 111,
+    // SFALL: MetaruleExtender PARTY_ORDER_ATTACK.
+    METARULE3_PARTY_ORDER_ATTACK = 999,
 } Metarule3;
 
 typedef enum CritterTrait {
@@ -473,6 +478,11 @@ static void opGiveExpPoints(Program* program)
 {
     int xp = programStackPopInteger(program);
 
+    // SFALL: Party control - held for the player until he is back.
+    if (partyControlHoldExperience(xp)) {
+        return;
+    }
+
     if (pcAddExperience(xp) != 0) {
         scriptError("\nScript Error: %s: op_give_exp_points: stat_pc_set failed", program->name);
     }
@@ -604,11 +614,10 @@ static void opRollVsSkill(Program* program)
     int roll = ROLL_CRITICAL_FAILURE;
     if (object != nullptr) {
         if (ProtoId(object).objectType() == OBJ_TYPE_CRITTER) {
-            int sid = scriptGetSid(program);
-
-            Script* script;
-            if (scriptGetScript(sid, &script) != -1) {
-                roll = skillRoll(object, skill, modifier, &(script->howMuch));
+            // SFALL: Global scripts roll too (no set_self needed).
+            int* howMuch = scriptContextHowMuch(program);
+            if (howMuch != nullptr) {
+                roll = skillRoll(object, skill, modifier, howMuch);
             }
         }
     } else {
@@ -642,10 +651,9 @@ static void opDoCheck(Program* program)
 
     int roll = 0;
     if (object != nullptr) {
-        int sid = scriptGetSid(program);
-
-        Script* script;
-        if (scriptGetScript(sid, &script) != -1) {
+        // SFALL: Global scripts roll too (no set_self needed).
+        int* howMuch = scriptContextHowMuch(program);
+        if (howMuch != nullptr) {
             switch (stat) {
             case STAT_STRENGTH:
             case STAT_PERCEPTION:
@@ -654,7 +662,7 @@ static void opDoCheck(Program* program)
             case STAT_INTELLIGENCE:
             case STAT_AGILITY:
             case STAT_LUCK:
-                roll = statRoll(object, stat, mod, &(script->howMuch));
+                roll = statRoll(object, stat, mod, howMuch);
                 break;
             default:
                 scriptError("\nScript Error: %s: op_do_check: Stat out of range", program->name);
@@ -720,11 +728,9 @@ static void opHowMuch(Program* program)
 
     int result = 0;
 
-    int sid = scriptGetSid(program);
-
-    Script* script;
-    if (scriptGetScript(sid, &script) != -1) {
-        result = script->howMuch;
+    int* howMuch = scriptContextHowMuch(program);
+    if (howMuch != nullptr) {
+        result = *howMuch;
     } else {
         scriptPredefinedError(program, "how_much", SCRIPT_ERROR_CANT_MATCH_PROGRAM_TO_SID);
     }
@@ -1218,16 +1224,19 @@ static void opSetGlobalVar(Program* program)
     ProgramValue value = programStackPopValue(program);
     GameGlobalVar variable = programStackPopEnum<GameGlobalVar>(program);
 
-    if (gGameGlobalVarsLength != 0) {
-        if (value.opcode == VALUE_TYPE_PTR) {
-            gameSetGlobalPointer(variable, value.pointerValue);
-            gameSetGlobalVar(variable, 0);
-        } else {
-            gameSetGlobalPointer(variable, nullptr);
-            gameSetGlobalVar(variable, value.integerValue);
-        }
+    if (!globalVariableIsValid(variable)) {
+        scriptError("\nScript Error: %s: op_set_global_var: invalid global var %d", program->name, variable);
+        return;
+    }
+
+    if (value.opcode == VALUE_TYPE_PTR) {
+        gameSetGlobalPointer(variable, value.pointerValue);
+        gameSetGlobalVar(variable, 0);
     } else {
-        scriptError("\nScript Error: %s: op_set_global_var: no global vars found!", program->name);
+        // SFALL: HOOK_SETGLOBALVAR sees the old value until it returns.
+        int result = scriptHooks_SetGlobalVar(variable, value.integerValue);
+        gameSetGlobalPointer(variable, nullptr);
+        gameSetGlobalVar(variable, result);
     }
 }
 
@@ -2067,8 +2076,11 @@ static void opMetarule3(Program* program)
                 frmId.weaponAnimation(),
                 frmId.rotation());
 
+            // SFALL: Hero Appearance - the player's own copy of that art.
+            const FrmId setFrmId = obj == partyControlRealDude() ? FrmId(heroAppearanceFidUp(newFrmId.fid())) : newFrmId;
+
             Rect updatedRect;
-            objectSetFrmId(obj, newFrmId, &updatedRect);
+            objectSetFrmId(obj, setFrmId, &updatedRect);
             tileWindowRefreshRect(&updatedRect, gElevation);
         }
         break;
@@ -2083,6 +2095,9 @@ static void opMetarule3(Program* program)
         break;
     case METARULE3_MAP_GET_LOAD_AREA:
         result.integerValue = mapGetLoadedAreaId();
+        break;
+    case METARULE3_PARTY_ORDER_ATTACK:
+        partyOrderAttackEnable();
         break;
     }
 
@@ -2603,7 +2618,8 @@ static void opHasTrait(Program* program)
         switch (type) {
         case CRITTER_TRAIT_PERK:
             if (param < PERK_COUNT) {
-                result = perkGetRank(object, static_cast<Perk>(param));
+                // SFALL: Party control - the player's own perks.
+                result = partyControlPerkRank(object, static_cast<Perk>(param));
             } else {
                 scriptError("\nScript Error: %s: op_has_trait: Perk out of range", program->name);
             }
@@ -2633,7 +2649,8 @@ static void opHasTrait(Program* program)
             break;
         case CRITTER_TRAIT_TRAIT:
             if (param < TRAIT_COUNT) {
-                result = traitIsSelected(static_cast<Trait>(param));
+                // SFALL: Party control - the player's own traits.
+                result = partyControlTraitLevel(object, static_cast<Trait>(param));
             } else {
                 scriptError("\nScript Error: %s: op_has_trait: Trait out of range", program->name);
             }
@@ -2658,10 +2675,8 @@ static void opObjectCanHearObject(Program* program)
 
     bool canHear = false;
 
-    // SFALL: Fix broken implementation.
-    // CE: In Sfall this fix is available under "ObjCanHearObjFix" switch and
-    // it's not enabled by default. Probably needs testing.
-    if (object2 != nullptr && object1 != nullptr) {
+    // CE enables the hearing fix by default. An explicit 0 restores vanilla.
+    if (sfallConfigInt(SFALL_CONFIG_MISC_KEY, "ObjCanHearObjFix", 1) != 0 && object2 != nullptr && object1 != nullptr) {
         if (object2->elevation == object1->elevation) {
             if (object2->tile != -1 && object1->tile != -1) {
                 if (isWithinPerceptionDetailed(object1, object2, PERCEPTION_HEAR) != PERCEPTION_OUT_OF_RANGE) {
@@ -4727,6 +4742,10 @@ static void opGetObjectFid(Program* program)
     int fid = 0;
     if (object != nullptr) {
         fid = object->fid;
+        // SFALL: Hero Appearance - the player's normal art.
+        if (object == gDude) {
+            fid = heroAppearanceFidDown(fid);
+        }
     } else {
         scriptPredefinedError(program, "obj_art_fid", SCRIPT_ERROR_OBJECT_IS_NULL);
     }

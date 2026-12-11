@@ -291,7 +291,7 @@ enum class TileFrameId : int {
     Invalid = -1, // invalid frame id
     Reserved = 0, // reserved.frm
     Grid = 1, // grid000.frm
-    Last = 4095 // last possible frame id in tile.lst
+    Last = 16383 // last possible frame id in tile.lst (sfall MoreTiles)
 };
 
 enum class TileFlags : int {
@@ -368,6 +368,10 @@ enum class InterfaceFrameId : int {
     PipBoyButtonDown = 58, // pipdn.frm - pipboy button down
     PipBoyButtonUp = 59, // pipup.frm - pipboy button up
     SingleAttackBigUpUnreadied = 73, // saturbup.frm - single attack big up unreadied
+    // SFALL: Party order attack's action menu item (sfall uses the unused
+    // entries).
+    ActionAttackHighlighted = 80, // actiont.frm
+    ActionAttack = 81, // actioni.frm
     HitPointsNumbers = 82, // numbers.frm - numbers for the hit points and fatigue counters
     HealthGreenLight = 83, // hlgrn.frm - green health light
     HealthYellowLight = 84, // hlyel.frm - yellow health light
