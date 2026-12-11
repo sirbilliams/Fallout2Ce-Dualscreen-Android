@@ -34,9 +34,10 @@ void gamepadInit();
 bool gamepadHandleEvent(const SDL_Event* event);
 
 // Automated tests: a button press (SDL_GameControllerButton, or 100 / 101 for the
-// left / right trigger) and a virtual right stick for some frames.
+// left / right trigger) and virtual sticks for some frames.
 void gamepadDevPress(int button, bool down);
 void gamepadDevStick(float x, float y, int frames);
+void gamepadDevLeftStick(float x, float y, int frames);
 
 // input.cc: once per input pass, the sticks and held buttons.
 void gamepadTick();

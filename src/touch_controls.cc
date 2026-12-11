@@ -571,6 +571,71 @@ static void touchControlsClearSelection()
     mapHintsClearSelection();
 }
 
+void touchControlsClearCombatSelection()
+{
+    touchControlsClearSelection();
+    if (gameMouseGetMode() == GAME_MOUSE_MODE_CROSSHAIR || gameMouseGetMode() == GAME_MOUSE_MODE_ARROW) {
+        touchControlsSetGameMouseMode(GAME_MOUSE_MODE_MOVE);
+    }
+}
+
+void touchControlsSetCombatAttackTarget(Object* target)
+{
+    if (target == nullptr) {
+        touchControlsClearCombatSelection();
+        return;
+    }
+    gPendingAction = TOUCH_ACTION_ATTACK;
+    gPendingTarget = target;
+    gPendingTile = target->tile;
+    touchControlsSetGameMouseMode(GAME_MOUSE_MODE_CROSSHAIR);
+    mapHintsSetAttackTarget(target);
+}
+
+void touchControlsSetCombatMoveTile(int tile)
+{
+    if (!tileIsValid(tile)) {
+        touchControlsClearCombatSelection();
+        return;
+    }
+    gPendingAction = TOUCH_ACTION_MOVE;
+    gPendingTarget = nullptr;
+    gPendingTile = tile;
+    touchControlsSetGameMouseMode(GAME_MOUSE_MODE_MOVE);
+    mapHintsSetMoveTile(tile);
+}
+
+bool touchControlsIsTargetModeArmed()
+{
+    return gameMouseGetMode() >= GAME_MOUSE_MODE_USE_CROSSHAIR;
+}
+
+bool touchControlsApplyArmedTarget(Object* object)
+{
+    int mode = gameMouseGetMode();
+    if (mode < GAME_MOUSE_MODE_USE_CROSSHAIR) {
+        return false;
+    }
+    touchControlsClearSelection();
+    mapHintsSetDestination(-1);
+    mapHintsSetInteraction(object);
+    if (mode == GAME_MOUSE_MODE_USE_CROSSHAIR) {
+        playerUseActiveItemOn(object);
+        gameMouseSetMode(GAME_MOUSE_MODE_MOVE);
+    } else if (object == nullptr || playerUseSkillOn(gameMouseGetModeSkill(mode), object) != -1) {
+        gameMouseSetMode(GAME_MOUSE_MODE_MOVE);
+    }
+    return true;
+}
+
+void touchControlsCancelArmedTarget()
+{
+    if (gameMouseGetMode() >= GAME_MOUSE_MODE_USE_CROSSHAIR) {
+        touchControlsClearSelection();
+        gameMouseSetMode(GAME_MOUSE_MODE_MOVE);
+    }
+}
+
 // Decides what tap at a map point should do. Objects are the ones the mouse
 // gets in arrow mode (`playerPrimaryTargetAt`), except that walls and
 // decorations are walked to (look is in the radial menu) and enemies in combat
@@ -627,20 +692,11 @@ static void touchControlsHandleTap(int x, int y)
     // as the game's mouse code does.
     // The tactical view picks tiles: a critter by the tile it stands on.
     bool tactical = tacticalViewIsShown();
-    int mode = gameMouseGetMode();
-    if (mode >= GAME_MOUSE_MODE_USE_CROSSHAIR) {
-        touchControlsClearSelection();
+    if (touchControlsIsTargetModeArmed()) {
         Object* object = tactical
             ? tacticalViewCritterAt(tileFromScreenXY(worldX, worldY))
             : playerObjectAt(worldX, worldY, OBJ_TYPE_INVALID, true, gElevation);
-        mapHintsSetDestination(-1);
-        mapHintsSetInteraction(object);
-        if (mode == GAME_MOUSE_MODE_USE_CROSSHAIR) {
-            playerUseActiveItemOn(object);
-            gameMouseSetMode(GAME_MOUSE_MODE_MOVE);
-        } else if (object == nullptr || playerUseSkillOn(gameMouseGetModeSkill(mode), object) != -1) {
-            gameMouseSetMode(GAME_MOUSE_MODE_MOVE);
-        }
+        touchControlsApplyArmedTarget(object);
         return;
     }
 
@@ -1419,6 +1475,106 @@ static bool radialMenuHandleGesture(const Gesture* gesture)
         // usual.
         radialMenuClose();
         return false;
+    }
+}
+
+bool touchControlsIsRadialMenuOpen()
+{
+    return gRadialMenu.open && !gRadialMenu.modal;
+}
+
+bool touchControlsOpenRadialMenuForObject(Object* target)
+{
+    if (!touchControlsIsEnabled() || !gameMouseIsMapInputEnabled() || target == nullptr || !touchControlsObjectExists(target)) {
+        return false;
+    }
+
+    Rect rect;
+    objectGetRect(target, &rect);
+    int screenX = 0;
+    int screenY = 0;
+    worldViewWorldToScreen((rect.left + rect.right) / 2, (rect.top + rect.bottom) / 2, &screenX, &screenY);
+    screenX = std::clamp(screenX, 0, std::max(screenGetWidth() - 1, 0));
+    screenY = std::clamp(screenY, 0, std::max(screenGetHeight() - 1, 0));
+
+    GameMouseActionMenuItem items[GAME_MOUSE_ACTION_MENU_ITEM_COUNT - 1];
+    int itemsLength = gameMouseBuildActionMenuItems(target, items);
+    if (!radialMenuOpenItems(items, itemsLength, screenX, screenY)) {
+        return false;
+    }
+
+    gRadialMenu.target = target;
+    gRadialMenu.highlightedItem = gRadialMenu.itemsLength > 0 ? 0 : -1;
+    touchControlsSetLastPoint(screenX, screenY);
+    return true;
+}
+
+void touchControlsRadialMenuHighlightByStick(float x, float y)
+{
+    if (!touchControlsIsRadialMenuOpen() || gRadialMenu.itemsLength <= 0) {
+        return;
+    }
+
+    float len = hypotf(x, y);
+    if (len < 0.35f) {
+        return;
+    }
+
+    float ux = x / len;
+    float uy = y / len;
+    int bestIndex = -1;
+    float bestDot = -2.0f;
+    for (int index = 0; index < gRadialMenu.itemsLength; index++) {
+        float dx = static_cast<float>(gRadialMenu.itemX[index] - gRadialMenu.centerX);
+        float dy = static_cast<float>(gRadialMenu.itemY[index] - gRadialMenu.centerY);
+        float dLen = hypotf(dx, dy);
+        if (dLen < 1.0f) {
+            continue;
+        }
+        float dot = (dx * ux + dy * uy) / dLen;
+        if (dot > bestDot) {
+            bestDot = dot;
+            bestIndex = index;
+        }
+    }
+    if (bestIndex != -1) {
+        radialMenuHighlight(bestIndex);
+    }
+}
+
+void touchControlsRadialMenuStep(int delta)
+{
+    if (!touchControlsIsRadialMenuOpen() || gRadialMenu.itemsLength <= 0) {
+        return;
+    }
+    int cur = gRadialMenu.highlightedItem;
+    if (cur < 0 || cur >= gRadialMenu.itemsLength) {
+        cur = 0;
+    } else {
+        cur = (cur + delta) % gRadialMenu.itemsLength;
+        if (cur < 0) {
+            cur += gRadialMenu.itemsLength;
+        }
+    }
+    radialMenuHighlight(cur);
+}
+
+void touchControlsRadialMenuConfirm()
+{
+    if (!touchControlsIsRadialMenuOpen()) {
+        return;
+    }
+    if (gRadialMenu.highlightedItem >= 0 && gRadialMenu.highlightedItem < gRadialMenu.itemsLength) {
+        radialMenuSelect(gRadialMenu.highlightedItem);
+    } else {
+        radialMenuClose();
+    }
+}
+
+void touchControlsRadialMenuCancel()
+{
+    if (touchControlsIsRadialMenuOpen()) {
+        radialMenuClose();
     }
 }
 

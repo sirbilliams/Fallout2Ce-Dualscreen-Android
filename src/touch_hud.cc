@@ -55,6 +55,7 @@
 #include "sfall_kb_helpers.h"
 #include "skill.h"
 #include "stat.h"
+#include "stick_move.h"
 #include "svga.h"
 #include "tactical_view.h"
 #include "tile.h"
@@ -343,6 +344,9 @@ namespace {
     // way, as a unit vector in map tiles (the map's columns are mirrored).
     bool liveMapHeading(float* x, float* y)
     {
+        if (stickMoveMapHeading(x, y)) {
+            return true;
+        }
         if (gDude == nullptr || gDude->tile == -1) {
             return false;
         }

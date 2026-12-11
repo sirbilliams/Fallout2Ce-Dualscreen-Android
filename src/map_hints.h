@@ -1,6 +1,8 @@
 #ifndef FALLOUT_MAP_HINTS_H_
 #define FALLOUT_MAP_HINTS_H_
 
+#include <string>
+
 #include "obj_types.h"
 
 namespace fallout {
@@ -25,6 +27,7 @@ void mapHintsSetInteraction(Object* object);
 
 // Tile selected for a move in combat, -1 - none.
 void mapHintsSetMoveTile(int tile);
+int mapHintsGetMoveTile();
 
 // Tile dude walks to, the mark goes away when dude stops; -1 - none.
 void mapHintsSetDestination(int tile);
@@ -34,6 +37,10 @@ void mapHintsClearSelection();
 
 // The enemy selected for an attack, nullptr - none.
 Object* mapHintsGetAttackTarget();
+
+// Direct-stick nearby interact focus (out of combat): draws a subtle hex
+// highlight and floating action pill above [object]; nullptr clears.
+void mapHintsSetStickFocus(Object* object, const std::u32string& label);
 
 } // namespace fallout
 

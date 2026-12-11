@@ -233,6 +233,9 @@ namespace {
         bool colourBlindSafe;
         bool topScanlines;
         std::vector<int> bindings;
+        int leftStickMode;
+        bool stickCameraFollow;
+        bool stickInteractPrompts;
         bool padCursor;
         int padR3HoldMs;
         bool touchCursor;
@@ -279,6 +282,9 @@ namespace {
         values.colourBlindSafe = settings.touch.colour_blind_safe;
         values.topScanlines = settings.touch.top_scanlines;
         values.bindings = gamepadCurrentBindings();
+        values.leftStickMode = settings.touch.left_stick_mode;
+        values.stickCameraFollow = settings.touch.stick_camera_follow;
+        values.stickInteractPrompts = settings.touch.stick_interact_prompts;
         values.padCursor = settings.touch.pad_cursor;
         values.padR3HoldMs = settings.touch.pad_r3_hold_ms;
         values.touchCursor = settings.touch.touch_cursor;
@@ -327,6 +333,9 @@ namespace {
         values.colourBlindSafe = false;
         values.topScanlines = false;
         values.bindings = gamepadBindings("");
+        values.leftStickMode = TouchSettings().left_stick_mode;
+        values.stickCameraFollow = TouchSettings().stick_camera_follow;
+        values.stickInteractPrompts = TouchSettings().stick_interact_prompts;
         values.padCursor = TouchSettings().pad_cursor;
         values.padR3HoldMs = TouchSettings().pad_r3_hold_ms;
         values.touchCursor = TouchSettings().touch_cursor;
@@ -427,6 +436,9 @@ namespace {
         settings.touch.colour_blind_safe = values.colourBlindSafe;
         settings.touch.top_scanlines = values.topScanlines;
         settings.touch.gamepad_bindings = gamepadBindingOverrides(values.bindings);
+        settings.touch.left_stick_mode = values.leftStickMode;
+        settings.touch.stick_camera_follow = values.stickCameraFollow;
+        settings.touch.stick_interact_prompts = values.stickInteractPrompts;
         settings.touch.pad_cursor = values.padCursor;
         settings.touch.pad_r3_hold_ms = values.padR3HoldMs;
         settings.touch.touch_cursor = values.touchCursor;
@@ -598,7 +610,7 @@ namespace {
     {
         std::vector<Row> rows;
 
-        auto choice = [&](Section section, int textId, const char* fallback, std::vector<int> options, int PreferenceValues::*field) {
+        auto choice = [&](Section section, int textId, const char* fallback, std::vector<int> options, int PreferenceValues::* field) {
             Row row { section, RowKind::Choice, textId, fallback };
             row.options = options;
             row.get = [field](const Values& values) { return static_cast<float>(values.preferences.*field); };
@@ -607,21 +619,21 @@ namespace {
         };
 
         // Off / on of the game's window (OPTIONS.MSG labels in that order).
-        auto preferenceToggle = [&](Section section, int textId, const char* fallback, int PreferenceValues::*field) {
+        auto preferenceToggle = [&](Section section, int textId, const char* fallback, int PreferenceValues::* field) {
             Row row { section, RowKind::Toggle, textId, fallback };
             row.get = [field](const Values& values) { return static_cast<float>(values.preferences.*field); };
             row.set = [field](Values& values, float value) { values.preferences.*field = value != 0.0f ? 1 : 0; };
             rows.push_back(row);
         };
 
-        auto toggle = [&](Section section, int textId, const char* fallback, Origin origin, bool Values::*field) {
+        auto toggle = [&](Section section, int textId, const char* fallback, Origin origin, bool Values::* field) {
             Row row { section, RowKind::Toggle, textId, fallback, origin };
             row.get = [field](const Values& values) { return values.*field ? 1.0f : 0.0f; };
             row.set = [field](Values& values, float value) { values.*field = value != 0.0f; };
             rows.push_back(row);
         };
 
-        auto volume = [&](int textId, const char* fallback, int PreferenceValues::*field, Sample sample) {
+        auto volume = [&](int textId, const char* fallback, int PreferenceValues::* field, Sample sample) {
             Row row { Section::Sound, RowKind::Slider, textId, fallback };
             row.minValue = 0.0f;
             row.maxValue = static_cast<float>(VOLUME_MAX);
@@ -692,6 +704,18 @@ namespace {
             row.set = [](Values& values, float value) { values.karmaChanges = value != 0.0f; };
             rows.push_back(row);
         }
+        header(Section::Controls, 1400, "Left stick");
+        {
+            Row row { Section::Controls, RowKind::Choice, 1401, "Left stick on map", Origin::Port, 1402, "Move character: left stick walks/runs, right stick pans, R3 toggles cursor" };
+            row.options = { 1403, 1404 };
+            row.optionsFromCe = true;
+            row.get = [](const Values& v) { return float(v.leftStickMode); };
+            row.set = [](Values& v, float n) { v.leftStickMode = int(std::lround(n)); };
+            rows.push_back(row);
+        }
+        toggle(Section::Controls, 1405, "Camera follows left stick", Origin::Port, &Values::stickCameraFollow);
+        toggle(Section::Controls, 1406, "Show nearby interact prompts", Origin::Port, &Values::stickInteractPrompts);
+
         header(Section::Controls, 1141, "Map button bindings");
         header(Section::Controls, 1158, "Right-stick mode overrides A / B / R3");
         for (int button = 0; button < gamepadButtonCount(); ++button) {
@@ -1084,6 +1108,7 @@ namespace {
             static const char* const kBarterFallbacks[] = { "Top", "Bottom" };
             static const char* const kThemeFallbacks[] = { "Fallout", "Classic", "Pip-Boy 2000" };
             const char* fallback = row.textId == 1080   ? (index == 0 ? "Balanced (60)" : "Saver (30)")
+                : row.textId == 1401                    ? (index == 0 ? "Pan camera" : "Move character")
                 : row.textId == kTextDashboardLayout    ? kDashboardFallbacks[index]
                 : row.textId == kTextScreenNav          ? kNavFallbacks[index]
                 : row.textId == kTextDialogueLayout     ? kDialogueFallbacks[index]

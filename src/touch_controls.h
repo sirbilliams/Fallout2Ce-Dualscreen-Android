@@ -77,6 +77,12 @@ void touchControlsReset();
 // The combat selection waiting for confirmation (autotests): its action
 // (TouchAction), tile and target.
 void touchControlsGetSelection(int* action, int* tile, Object** target);
+void touchControlsClearCombatSelection();
+void touchControlsSetCombatAttackTarget(Object* target);
+void touchControlsSetCombatMoveTile(int tile);
+bool touchControlsIsTargetModeArmed();
+bool touchControlsApplyArmedTarget(Object* object);
+void touchControlsCancelArmedTarget();
 
 int touchControlsChooseActionMenuItem(const GameMouseActionMenuItem* items, int itemsLength, int x, int y);
 
@@ -99,6 +105,15 @@ bool touchControlsHandleUiDrag(const Gesture* gesture, int dx, int dy);
 // Returns screen position of the radial menu button for the given action
 // menu item (for automated tests).
 bool touchControlsGetRadialMenuItemPosition(int menuItem, int* x, int* y);
+
+// Gamepad radial menu helpers (direct stick mode): open the action ring around
+// [target] and drive highlight / confirm / cancel from the controller.
+bool touchControlsIsRadialMenuOpen();
+bool touchControlsOpenRadialMenuForObject(Object* target);
+void touchControlsRadialMenuHighlightByStick(float x, float y);
+void touchControlsRadialMenuStep(int delta);
+void touchControlsRadialMenuConfirm();
+void touchControlsRadialMenuCancel();
 
 } // namespace fallout
 

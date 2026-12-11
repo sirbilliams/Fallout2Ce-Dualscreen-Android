@@ -61,6 +61,8 @@
 #include "skill.h"
 #include "sound.h"
 #include "stat.h"
+#include "stick_move.h"
+#include "stick_steering.h"
 #include "svga.h"
 #include "tactical_view.h"
 #include "text_object.h"
@@ -126,6 +128,8 @@ enum DevAutotestAction {
     // pressed and released; the stick of the pad: `a`, `b` for `c` frames.
     DEV_AUTOTEST_ACTION_PAD,
     DEV_AUTOTEST_ACTION_PAD_STICK,
+    DEV_AUTOTEST_ACTION_PAD_LEFT_STICK,
+    DEV_AUTOTEST_ACTION_STICK_CHECK,
     // Logs the talk: reply, options, dialog modes, caps and inventory sizes
     // of dude and the speaker, checksums of global, map and the speaker's
     // local variables (one run of the game's logic gives the same lines).
@@ -882,6 +886,39 @@ static const DevAutotestStep kDevAutotestPadMapSteps[] = {
     { DEV_AUTOTEST_ACTION_PAD, 5, 0, 0, 10, "m21b_unused" },
 };
 
+static const DevAutotestStep kDevAutotestStickMoveSteps[] = {
+    { DEV_AUTOTEST_ACTION_NONE, 0, 0, 0, 30, "sm00_map" },
+    { DEV_AUTOTEST_ACTION_STICK_CHECK, 0, 0, 0, 5, "sm01_enable_stick" },
+    { DEV_AUTOTEST_ACTION_STICK_CHECK, 6, 0, 0, 5, "sm01a_click_path" },
+    { DEV_AUTOTEST_ACTION_STICK_CHECK, 7, 0, 0, 95, "sm01b_click_path_preserved" },
+    { DEV_AUTOTEST_ACTION_STICK_CHECK, 8, 0, 0, 5, "sm01c_zero_length_edge_step" },
+    { DEV_AUTOTEST_ACTION_PLACE_ITEM, 40, 0, ROTATION_SE, 5, "sm04_place_item" },
+    { DEV_AUTOTEST_ACTION_STICK_CHECK, 2, 0, 0, 1, "sm05_focus_check" },
+    { DEV_AUTOTEST_ACTION_STICK_CHECK, 9, 0, 0, 5, "sm05b_prompts_off" },
+    { DEV_AUTOTEST_ACTION_PAD, SDL_CONTROLLER_BUTTON_A, 0, 0, 60, "sm06_pickup_a" },
+    { DEV_AUTOTEST_ACTION_STICK_CHECK, 10, 0, 0, 1, "sm07_item_picked" },
+    { DEV_AUTOTEST_ACTION_STICK_CHECK, 15, 0, 0, 1, "sm07_stale_interaction" },
+    { DEV_AUTOTEST_ACTION_STICK_CHECK, 17, 0, 0, 1, "sm07_cycle_order" },
+    { DEV_AUTOTEST_ACTION_STICK_CHECK, 19, 0, 0, 1, "sm07_camera_recenter" },
+    { DEV_AUTOTEST_ACTION_STICK_CHECK, 11, 0, 0, 5, "sm07a_north_start" },
+    { DEV_AUTOTEST_ACTION_STICK_CHECK, 18, 0, 0, 1, "sm07_suspend_movement" },
+    { DEV_AUTOTEST_ACTION_PAD_LEFT_STICK, 0.0f, -0.9f, 42, 53, "sm07b_north" },
+    { DEV_AUTOTEST_ACTION_STICK_CHECK, 12, 0, 0, 1, "sm07c_north_no_drift" },
+    { DEV_AUTOTEST_ACTION_PAD, SDL_CONTROLLER_BUTTON_RIGHTSTICK, 0, 0, 10, "sm08_r3_cursor_on" },
+    { DEV_AUTOTEST_ACTION_STICK_CHECK, 3, 1, 0, 1, "sm09_cursor_on_check" },
+    { DEV_AUTOTEST_ACTION_PAD, SDL_CONTROLLER_BUTTON_RIGHTSTICK, 0, 0, 10, "sm10_r3_cursor_off" },
+    { DEV_AUTOTEST_ACTION_STICK_CHECK, 3, 0, 0, 1, "sm11_cursor_off_check" },
+    { DEV_AUTOTEST_ACTION_START_COMBAT, 0, 0, 0, 60, "sm12_combat" },
+    { DEV_AUTOTEST_ACTION_SET_ACTION_POINTS, 10, 0, 0, 5, "sm13_ap_10" },
+    { DEV_AUTOTEST_ACTION_PAD_LEFT_STICK, 0.9f, 0.0f, 15, 20, "sm14_combat_step" },
+    { DEV_AUTOTEST_ACTION_STICK_CHECK, 4, 10, 0, 1, "sm15_combat_no_ap_burn" },
+    { DEV_AUTOTEST_ACTION_PAD, SDL_CONTROLLER_BUTTON_B, 0, 0, 10, "sm16_combat_clear" },
+    { DEV_AUTOTEST_ACTION_STICK_CHECK, 5, 0, 0, 1, "sm17_combat_cleared" },
+    { DEV_AUTOTEST_ACTION_STICK_CHECK, 13, 0, 0, 1, "sm18_combat_shared_selection" },
+    { DEV_AUTOTEST_ACTION_STICK_CHECK, 14, 0, 0, 1, "sm19_combat_reset" },
+    { DEV_AUTOTEST_ACTION_STICK_CHECK, 16, 0, 0, 1, "sm20_combat_refresh_target" },
+};
+
 // Mouse controls (docs/mouse-controls.md): the touchpad page (bottom), the
 // right stick's cursor, R3 short / long, B, the cursor at a finger.
 static const DevAutotestStep kDevAutotestMouseSteps[] = {
@@ -1332,6 +1369,8 @@ static const DevAutotestStep kDevAutotestGamePickerIntroSteps[] = {
 
 static const DevAutotestStep* gDevAutotestSteps = kDevAutotestSteps;
 static int gDevAutotestStepCount = sizeof(kDevAutotestSteps) / sizeof(kDevAutotestSteps[0]);
+static int gDevAutotestStickChecks = 0;
+static int gDevAutotestStickFailures = 0;
 
 // Synthetic single finger touch: finger goes down at start, stays there for
 // `holdFrames`, moves to end during `moveFrames` and goes up.
@@ -2489,9 +2528,7 @@ static const DevAutotestStep kDevAutotestCombatPanelSteps[] = {
         { DEV_AUTOTEST_ACTION_TIME_DUDE_ANIMATION, 0, 4, ROTATION_SW, 200, prefix "_walk" },       \
         { DEV_AUTOTEST_ACTION_TIME_DUDE_ANIMATION, 1, 4, ROTATION_NE, 200, prefix "_run" },        \
         { DEV_AUTOTEST_ACTION_TIME_DUDE_ANIMATION, 2, ANIM_THROW_PUNCH, 0, 120, prefix "_punch" }, \
-    {                                                                                              \
-        DEV_AUTOTEST_ACTION_LOG_ANIMATION_SOUND, 0, 0, 0, 1, prefix "_burst_sound", "WAH2XXX2"     \
-    }
+        { DEV_AUTOTEST_ACTION_LOG_ANIMATION_SOUND, 0, 0, 0, 1, prefix "_burst_sound", "WAH2XXX2" }
 
 static const DevAutotestStep kDevAutotestCombatSpeedSteps[] = {
     { DEV_AUTOTEST_ACTION_NONE, 0, 0, 0, 30, "v00_start" },
@@ -3278,6 +3315,9 @@ void devAutotestSetScenario(const char* name)
 #ifndef __ANDROID__
         bottomScreenSetTest(1240, 1080, 2.6f);
 #endif
+    } else if (strcmp(name, "stickmove") == 0) {
+        gDevAutotestSteps = kDevAutotestStickMoveSteps;
+        gDevAutotestStepCount = sizeof(kDevAutotestStickMoveSteps) / sizeof(kDevAutotestStickMoveSteps[0]);
     } else if (strcmp(name, "dualmoreproof") == 0) {
         gDevAutotestSteps = kDevAutotestDualMoreProofSteps;
         gDevAutotestStepCount = sizeof(kDevAutotestDualMoreProofSteps) / sizeof(kDevAutotestDualMoreProofSteps[0]);
@@ -3566,8 +3606,11 @@ void devAutotestTick()
     }
 
     if (gDevAutotestStep >= gDevAutotestStepCount) {
+        if (gDevAutotestSteps == kDevAutotestStickMoveSteps) {
+            devAutotestLog("stickmove: %d checks, %d failed\n", gDevAutotestStickChecks, gDevAutotestStickFailures);
+        }
         devAutotestLog("autotest finished\n");
-        exit(EXIT_SUCCESS);
+        exit(gDevAutotestStickFailures == 0 ? EXIT_SUCCESS : EXIT_FAILURE);
     }
 
     const DevAutotestStep* step = &(gDevAutotestSteps[gDevAutotestStep]);
@@ -5100,6 +5143,196 @@ void devAutotestTick()
             devAutotestLog("  pad stick %.2f %.2f for %d frames\n", step->a, step->b, static_cast<int>(step->c));
             gamepadDevStick(step->a, step->b, static_cast<int>(step->c));
             break;
+        case DEV_AUTOTEST_ACTION_PAD_LEFT_STICK:
+            devAutotestLog("  pad left stick %.2f %.2f for %d frames\n", step->a, step->b, static_cast<int>(step->c));
+            gamepadDevLeftStick(step->a, step->b, static_cast<int>(step->c));
+            break;
+        case DEV_AUTOTEST_ACTION_STICK_CHECK: {
+            static int clickDestination = -1;
+            static int northStartTile = -1;
+            const auto check = [](bool ok, const char* description) {
+                gDevAutotestStickChecks++;
+                gDevAutotestStickFailures += !ok;
+                devAutotestLog("  %s: %s\n", ok ? "PASS" : "FAIL", description);
+            };
+            const int mode = static_cast<int>(step->a);
+            if (mode == 0) {
+                settings.touch.left_stick_mode = 1;
+                settings.touch.stick_camera_follow = false;
+                settings.touch.stick_interact_prompts = true;
+            } else if (mode == 2) {
+                check(stickMoveFocusedInteractable() != nullptr, "nearby interaction focus is available");
+            } else if (mode == 3) {
+                check(stickMoveCursorModeActive() == (step->b != 0.0f), "R3 toggles the precision cursor");
+            } else if (mode == 4) {
+                check(stickMoveCombatCursorTile() != -1 && gDude->data.critter.combat.ap == static_cast<int>(step->b),
+                    "combat stick selects a hex without spending AP");
+            } else if (mode == 5) {
+                check(stickMoveCombatCursorTile() == -1, "B clears the combat selection");
+            } else if (mode == 6) {
+                // Find a real walkable destination on the fixture map.
+                for (Rotation rotation = ROTATION_FIRST; rotation < ROTATION_COUNT; rotation++) {
+                    int tile = tileGetTileInDirection(gDude->tile, rotation, 3);
+                    if (tile != gDude->tile && playerCanMoveToExactTile(tile)) {
+                        clickDestination = tile;
+                        break;
+                    }
+                }
+                check(clickDestination != -1 && dudeMoveToTile(clickDestination, -1) == 0,
+                    "click-to-walk fixture starts");
+            } else if (mode == 7) {
+                int nextTile = -1;
+                check(animationIsBusy(gDude), "click-to-walk fixture is still in flight");
+                check(!animationDudeSteeringStep(&nextTile, nullptr), "click path is not a stick path");
+                auto east = static_cast<unsigned char>(ROTATION_E);
+                check(!animationSteerDude(&east, 1, false), "stick cannot rewrite an active click path");
+            } else if (mode == 8) {
+                check(gDude->tile == clickDestination, "original click destination reached");
+                const auto neighbor = [](int tile, int rotation) {
+                    return tileGetTileInDirection(tile, static_cast<Rotation>(rotation), 1);
+                };
+                unsigned char rotation = 0;
+                int count = stickSteeringPlanSteps(0, 1.0f, 0.0f, 1, {}, neighbor, [](int) { return true; }, &rotation);
+                int discrete = stickSteeringDiscreteRotation(0, 1.0f, 0.0f, nullptr, neighbor);
+                check(count == 0 && discrete == -1, "edge cannot select a no-op hex");
+            } else if (mode == 9) {
+                settings.touch.stick_interact_prompts = false;
+            } else if (mode == 10) {
+                bool onGround = false;
+                for (Object* obj = objectFindFirstAtElevation(gDude->elevation); obj != nullptr; obj = objectFindNextAtElevation()) {
+                    onGround |= obj == gDevAutotestPlacedItem;
+                }
+                check(gDevAutotestPlacedItem != nullptr && !onGround, "A picks up focused item with prompts hidden");
+                if (onGround) {
+                    Rect rect;
+                    objectDestroy(gDevAutotestPlacedItem, &rect);
+                }
+                gDevAutotestPlacedItem = nullptr;
+                settings.touch.stick_interact_prompts = true;
+            } else if (mode == 11) {
+                // Use a clear strip of the map so the heading check measures
+                // steering and doesn't depend on how the temple walls slide.
+                const auto clearNorth = [](int start) {
+                    for (int step = 0, tile = start; step < 8; step++) {
+                        int ne = tileGetTileInDirection(tile, ROTATION_NE, 1);
+                        int nw = tileGetTileInDirection(tile, ROTATION_NW, 1);
+                        if (ne == tile || nw == tile || !animationDudeCanStep(ne) || !animationDudeCanStep(nw)) {
+                            return false;
+                        }
+                        tile = step % 2 == 0 ? ne : nw;
+                    }
+                    return true;
+                };
+                int start = gDude->tile;
+                for (int candidate = 0; candidate < HEX_GRID_SIZE; candidate++) {
+                    if (tileDistanceBetween(start, candidate) <= 10 && animationDudeCanStep(candidate) && clearNorth(candidate)) {
+                        northStartTile = candidate;
+                        break;
+                    }
+                }
+                check(northStartTile != -1, "north steering fixture has a clear strip");
+                if (northStartTile != -1) {
+                    Rect rect;
+                    objectSetLocation(gDude, northStartTile, gDude->elevation, &rect);
+                    tileWindowRefreshRect(&rect, gDude->elevation);
+                }
+            } else if (mode == 12) {
+                int x0, y0, x1, y1;
+                tileToScreenXY(northStartTile, &x0, &y0);
+                tileToScreenXY(gDude->tile, &x1, &y1);
+                devAutotestLog("  north displacement: %d, %d\n", x1 - x0, y1 - y0);
+                check(northStartTile != -1 && y1 <= y0 - 24 && std::abs(x1 - x0) <= 16,
+                    "north movement stays within one half-hex of its heading");
+            } else if (mode == 13) {
+                const int selected = tileGetTileInDirection(gDude->tile, ROTATION_E, 1);
+                mapHintsSetMoveTile(selected);
+                check(stickMoveCombatCursorTile() == selected, "touch and controller share the same combat selection");
+            } else if (mode == 14) {
+                stickMoveToggleCursorMode();
+                stickMoveReset();
+                check(stickMoveCombatCursorTile() == -1 && mapHintsGetMoveTile() == -1 && !stickMoveCursorModeActive(),
+                    "reset clears selection and precision cursor mode");
+            } else if (mode == 15) {
+                Object* item = nullptr;
+                const bool created = objectCreateWithProtoId(&item, ProtoId(40)) == 0;
+                check(created, "stale interaction fixture creates an item");
+                if (created) {
+                    Rect rect;
+                    objectSetLocation(item, gDude->tile, gDude->elevation, &rect);
+                    stickMoveTick(0.0f, 0.0f, 0.0f, 0.0f, 0.016f);
+                    objectHide(item, &rect);
+                    stickMoveHandleContext();
+                    check(!touchControlsIsRadialMenuOpen(), "X revalidates focus after an item becomes hidden");
+                    touchControlsRadialMenuCancel();
+                    objectDestroy(item, &rect);
+                }
+            } else if (mode == 16) {
+                Object* critter = devAutotestFindNearestCritter();
+                check(critter != nullptr, "combat selection fixture has a critter");
+                if (critter != nullptr) {
+                    Rect rect;
+                    mapHintsSetAttackTarget(critter);
+                    objectHide(critter, &rect);
+                    check(stickMoveCombatCursorTile() == -1 && mapHintsGetAttackTarget() == nullptr,
+                        "hidden enemy invalidates the attack selection");
+                    objectShow(critter, &rect);
+                }
+            } else if (mode == 17) {
+                std::vector<Object*> items;
+                Rect rect;
+                for (int i = 0; i < 3; i++) {
+                    Object* item;
+                    if (objectCreateWithProtoId(&item, ProtoId(40)) == 0) {
+                        objectSetLocation(item, gDude->tile, gDude->elevation, &rect);
+                        items.push_back(item);
+                    }
+                }
+                check(items.size() == 3, "cycle fixture creates three equally ranked items");
+                if (items.size() == 3) {
+                    stickMoveTick(0.0f, 0.0f, 0.0f, 0.0f, 0.016f);
+                    Object* first = stickMoveFocusedInteractable();
+                    stickMoveHandleCycle(1);
+                    stickMoveTick(0.0f, 0.0f, 0.0f, 0.0f, 0.016f);
+                    Object* second = stickMoveFocusedInteractable();
+                    stickMoveHandleCycle(1);
+                    Object* third = stickMoveFocusedInteractable();
+                    check(first != nullptr && second != nullptr && third != nullptr
+                            && first != second && first != third && second != third,
+                        "cycling across frames visits all three items before wrapping");
+                }
+                stickMoveReset();
+                for (Object* item : items) {
+                    objectDestroy(item, &rect);
+                }
+            } else if (mode == 18) {
+                // Finish any pickup animation still queued by the prior tests.
+                reg_anim_clear(gDude);
+                const auto direction = static_cast<unsigned char>(ROTATION_NE);
+                check(animationSteerDude(&direction, 1, false) && animationIsBusy(gDude),
+                    "input suspension fixture starts a stick walk");
+                _gmouse_disable(0);
+                stickMoveTick(0.0f, 0.0f, 0.0f, 0.0f, 0.016f);
+                check(!animationIsBusy(gDude), "losing map input cancels a queued stick step");
+                _gmouse_enable();
+            } else if (mode == 19) {
+                const auto cameraDistance = []() {
+                    int centerX, centerY, tileX, tileY;
+                    worldViewGetViewCenter(&centerX, &centerY);
+                    tileToScreenXY(gDude->tile, &tileX, &tileY);
+                    return std::abs(tileX + 16 - centerX) + std::abs(tileY + 8 - centerY);
+                };
+                const int initial = cameraDistance();
+                worldViewPanBy(8.0f, 0.0f);
+                if (cameraDistance() <= initial) {
+                    worldViewPanBy(-16.0f, 0.0f);
+                }
+                const int panned = cameraDistance();
+                check(panned > initial, "camera fixture pans away from the player");
+                stickMoveRecenterCamera();
+                check(cameraDistance() < panned, "Recenter camera works with camera follow disabled");
+            }
+            break;
+        }
         case DEV_AUTOTEST_ACTION_MUI_TAP: {
             float x;
             float y;
@@ -5374,6 +5607,10 @@ void devAutotestCapture(SDL_Renderer* renderer)
 
     const char* name = gDevAutotestPendingCapture;
     gDevAutotestPendingCapture = nullptr;
+
+    if (gDevAutotestSteps == kDevAutotestStickMoveSteps) {
+        return; // This scenario verifies state through assertions.
+    }
 
     if (gDevAutotestTraceItems) {
         devAutotestLog("%s: state\n", name);

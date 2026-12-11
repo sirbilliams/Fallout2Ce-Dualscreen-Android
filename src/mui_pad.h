@@ -28,14 +28,19 @@ enum class MuiPadDir {
 struct MuiPadWidget {
     std::string id;
     MuiRect rect;
-    // A slider: left / right change its value.
+    // A slider or stepper: left / right change its value.
     bool slider = false;
+    // When slider is true, A still triggers a pad-only activation on this widget.
+    bool allowActivate = false;
 };
 
 struct MuiPadScroll {
     std::string id;
     MuiRect rect;
     bool horizontal = false;
+    float offset = 0.0f;
+    float maxOffset = 0.0f;
+    bool containPadFocus = false;
 };
 
 // mui.cc: what the pad needs of the surfaces.
@@ -45,7 +50,10 @@ bool muiPadHasScreen(MuiSurface surface);
 std::string& muiPadFocusId(MuiSurface surface);
 const std::string& muiPadPreferredId(MuiSurface surface);
 bool muiPadScrollBy(MuiSurface surface, const std::string& id, float delta);
-void muiPadSlide(MuiSurface surface, int direction);
+void muiPadSlide(MuiSurface surface, const std::string& id, int direction);
+void muiPadSetActivate(MuiSurface surface, const std::string& id);
+void muiPadClearQueuedActions(MuiSurface surface);
+bool muiPadRingActive(MuiSurface surface);
 // Moves the content of a pan and zoom view by output pixels, zooms by a factor.
 void muiPadPan(MuiSurface surface, float dx, float dy, float zoom);
 bool muiPadPanZoomRect(MuiSurface surface, MuiRect* rect);

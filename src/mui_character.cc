@@ -716,13 +716,16 @@ namespace {
         MuiRect area = { inner.x, inner.y + tabHeight + ui.dp(6.0f), inner.w, inner.bottom() - inner.y - tabHeight - ui.dp(6.0f) };
         switch (tab) {
         case Tab::Stats:
+            ui.padPrefer("character.special.0");
             buildStats(ui, area);
             break;
         case Tab::Skills:
+            ui.padPrefer("character.skills.0");
             buildSkills(ui, area);
             break;
         case Tab::Perks:
             if (creating) {
+                ui.padPrefer("character.traits.0");
                 buildTraits(ui, area);
             } else {
                 // Own frame: its sides and bottom are the panel's.
@@ -769,7 +772,11 @@ namespace {
             std::string id = "character.special." + std::to_string(stat);
             float stepperWidth = (statHeight - ui.dp(4.0f)) * 2.0f + ui.dp(30.0f);
             bool pressed;
-            if (row(ui, id, rowRect, item == Item::PrimaryStat && itemIndex == stat, &pressed, creating ? rowRect.right() - stepperWidth : 0.0f)) {
+            bool tapped = row(ui, id, rowRect, item == Item::PrimaryStat && itemIndex == stat, &pressed, creating ? rowRect.right() - stepperWidth : 0.0f);
+            if (tapped) {
+                ui.padSetFocus(id);
+            }
+            if (tapped || ui.padFocused(id)) {
                 select(Item::PrimaryStat, stat);
             }
 
@@ -777,6 +784,20 @@ namespace {
             int value = characterEditorGetPrimaryStat(static_cast<Stat>(stat));
 
             if (creating) {
+                ui.padFocusRect(id, rowRect);
+                auto adjustStat = [&](int delta) {
+                    select(Item::PrimaryStat, stat);
+                    if (characterEditorAdjustPrimaryStat(static_cast<Stat>(stat), delta)) {
+                        _gsound_red_butt_press(-1, 0);
+                    } else {
+                        soundPlayFile("iisxxxx1");
+                    }
+                };
+                if (int padStep = ui.padStepper(id); padStep != 0) {
+                    adjustStat(padStep);
+                    value = characterEditorGetPrimaryStat(static_cast<Stat>(stat));
+                }
+
                 // - value +
                 float button = statHeight - ui.dp(4.0f);
                 MuiRect plus = { rowRect.right() - button, rowRect.y + ui.dp(2.0f), button, button };
@@ -788,21 +809,15 @@ namespace {
                 muiDrawTextAligned(number(value), valueRect, size, value > 10 ? kWarning : theme.accent, MuiAlign::Center, MuiAlign::Center);
 
                 if (smallButton(ui, id + ".minus", minus, MuiIcon::Minus, value > 1)) {
-                    select(Item::PrimaryStat, stat);
-                    if (characterEditorAdjustPrimaryStat(static_cast<Stat>(stat), -1)) {
-                        _gsound_red_butt_press(-1, 0);
-                    } else {
-                        soundPlayFile("iisxxxx1");
-                    }
+                    ui.padSetFocus(id);
+                    adjustStat(-1);
                 }
+                ui.padOmitLast(id + ".minus");
                 if (smallButton(ui, id + ".plus", plus, MuiIcon::Plus, characterEditorGetCharacterPoints() > 0 && value < 10)) {
-                    select(Item::PrimaryStat, stat);
-                    if (characterEditorAdjustPrimaryStat(static_cast<Stat>(stat), 1)) {
-                        _gsound_red_butt_press(-1, 0);
-                    } else {
-                        soundPlayFile("iisxxxx1");
-                    }
+                    ui.padSetFocus(id);
+                    adjustStat(1);
                 }
+                ui.padOmitLast(id + ".plus");
                 continue;
             }
 
@@ -899,8 +914,13 @@ namespace {
 
         for (int index = 0; index < kCharacterEditorDerivedStatCount; index++) {
             MuiRect rowRect = { right.x, right.y + index * rowHeight, right.w, rowHeight };
+            std::string derivedId = "character.derived." + std::to_string(index);
             bool pressed;
-            if (row(ui, "character.derived." + std::to_string(index), rowRect, item == Item::DerivedStat && itemIndex == index, &pressed)) {
+            bool tapped = row(ui, derivedId, rowRect, item == Item::DerivedStat && itemIndex == index, &pressed);
+            if (tapped) {
+                ui.padSetFocus(derivedId);
+            }
+            if (tapped || ui.padFocused(derivedId)) {
                 select(Item::DerivedStat, index);
             }
 
@@ -934,6 +954,7 @@ namespace {
         float button = ui.dp(36.0f);
 
         float offset = ui.scroll("character.skills", rect, SKILL_COUNT * rowHeight);
+        ui.padContainScroll("character.skills");
         bool scrolling = ui.isScrolling("character.skills");
         bool steppers = !creating && skillPointsInPlay();
 
@@ -953,11 +974,61 @@ namespace {
                 buttonsLeft = rowRect.right() - padding - button * 2.0f - ui.dp(62.0f) - ui.dp(4.0f);
             }
             bool pressed;
-            if (row(ui, id, rowRect, item == Item::Skill && itemIndex == skill, &pressed, buttonsLeft - ui.dp(4.0f)) && !scrolling) {
+            bool tapped = row(ui, id, rowRect, item == Item::Skill && itemIndex == skill, &pressed, buttonsLeft - ui.dp(4.0f)) && !scrolling;
+            if (tapped) {
+                ui.padSetFocus(id);
+            }
+            if (tapped || ui.padFocused(id)) {
                 select(Item::Skill, skill);
             }
 
+            MuiRect focusRect = { rowRect.x, std::max(rowRect.y, rect.y), rowRect.w, std::min(rowRect.bottom(), rect.bottom()) - std::max(rowRect.y, rect.y) };
             bool tagged = characterEditorIsSkillTagged(static_cast<Skill>(skill));
+            auto toggleTag = [&]() {
+                select(Item::Skill, skill);
+                if (characterEditorToggleTagSkill(static_cast<Skill>(skill))) {
+                    _gsound_red_butt_press(-1, 0);
+                    tagged = characterEditorIsSkillTagged(static_cast<Skill>(skill));
+                } else {
+                    showMistake(messagePair(kEditorTagsUsed));
+                }
+            };
+            auto adjustSkill = [&](int delta) {
+                select(Item::Skill, skill);
+                if (delta < 0) {
+                    if (characterEditorAdjustSkill(static_cast<Skill>(skill), -1) == CharacterEditorSkillChange::Changed) {
+                        _gsound_red_butt_press(-1, 0);
+                    } else {
+                        showMistake(characterEditorGetText(kEditorAtMinimum));
+                    }
+                    return;
+                }
+                switch (characterEditorAdjustSkill(static_cast<Skill>(skill), 1)) {
+                case CharacterEditorSkillChange::Changed:
+                    _gsound_red_butt_press(-1, 0);
+                    break;
+                case CharacterEditorSkillChange::NoPoints:
+                    showMistake(characterEditorGetText(kEditorNoSkillPoints));
+                    break;
+                default:
+                    showMistake(characterEditorGetText(kEditorAtMaximum));
+                    break;
+                }
+            };
+            if (creating) {
+                ui.padFocusRect(id, focusRect);
+                bool padAct = false;
+                int padStep = ui.padStepper(id, true, &padAct);
+                if (padAct || (padStep > 0 && !tagged) || (padStep < 0 && tagged)) {
+                    toggleTag();
+                }
+            } else if (steppers) {
+                ui.padFocusRect(id, focusRect);
+                if (int padStep = ui.padStepper(id); padStep != 0) {
+                    adjustSkill(padStep);
+                }
+            }
+
             float dot = ui.dp(5.0f);
             float dotX = rowRect.x + padding + dot;
             if (tagged) {
@@ -974,13 +1045,10 @@ namespace {
                 valueRect = { tagRect.x - ui.dp(56.0f), rowRect.y, ui.dp(50.0f), rowRect.h };
                 std::u32string label = tagged ? ceText(kTextUntag, "Untag") : ceText(kTextTag, "Tag");
                 if (textButton(ui, id + ".tag", tagRect, label, false, true) && !scrolling) {
-                    select(Item::Skill, skill);
-                    if (characterEditorToggleTagSkill(static_cast<Skill>(skill))) {
-                        _gsound_red_butt_press(-1, 0);
-                    } else {
-                        showMistake(messagePair(kEditorTagsUsed));
-                    }
+                    ui.padSetFocus(id);
+                    toggleTag();
                 }
+                ui.padOmitLast(id + ".tag");
             } else if (!steppers) {
                 valueRect = { right - ui.dp(52.0f), rowRect.y, ui.dp(52.0f), rowRect.h };
             } else {
@@ -989,28 +1057,16 @@ namespace {
                 MuiRect minus = { valueRect.x - button - ui.dp(4.0f), plus.y, button, button };
 
                 if (smallButton(ui, id + ".minus", minus, MuiIcon::Minus, characterEditorCanLowerSkill(static_cast<Skill>(skill))) && !scrolling) {
-                    select(Item::Skill, skill);
-                    if (characterEditorAdjustSkill(static_cast<Skill>(skill), -1) == CharacterEditorSkillChange::Changed) {
-                        _gsound_red_butt_press(-1, 0);
-                    } else {
-                        showMistake(characterEditorGetText(kEditorAtMinimum));
-                    }
+                    ui.padSetFocus(id);
+                    adjustSkill(-1);
                 }
+                ui.padOmitLast(id + ".minus");
 
                 if (smallButton(ui, id + ".plus", plus, MuiIcon::Plus, pcGetStat(PC_STAT_UNSPENT_SKILL_POINTS) > 0) && !scrolling) {
-                    select(Item::Skill, skill);
-                    switch (characterEditorAdjustSkill(static_cast<Skill>(skill), 1)) {
-                    case CharacterEditorSkillChange::Changed:
-                        _gsound_red_butt_press(-1, 0);
-                        break;
-                    case CharacterEditorSkillChange::NoPoints:
-                        showMistake(characterEditorGetText(kEditorNoSkillPoints));
-                        break;
-                    default:
-                        showMistake(characterEditorGetText(kEditorAtMaximum));
-                        break;
-                    }
+                    ui.padSetFocus(id);
+                    adjustSkill(1);
                 }
+                ui.padOmitLast(id + ".plus");
             }
 
             std::u32string label = gameText(skillGetName(static_cast<Skill>(skill)));
@@ -1105,9 +1161,14 @@ namespace {
             }
 
             std::u32string text = gameText(entry.text.c_str());
+            std::string entryId = "character.folder." + std::to_string(index);
             if (entry.heading) {
                 bool pressed = false;
-                if (entry.hasCard && row(ui, "character.folder." + std::to_string(index), rowRect, item == Item::FolderEntry && itemIndex == index, &pressed) && !scrolling) {
+                bool tapped = entry.hasCard && row(ui, entryId, rowRect, item == Item::FolderEntry && itemIndex == index, &pressed) && !scrolling;
+                if (tapped) {
+                    ui.padSetFocus(entryId);
+                }
+                if (entry.hasCard && (tapped || ui.padFocused(entryId))) {
                     select(Item::FolderEntry, index);
                 }
                 muiDrawTextAligned(text, { rowRect.x + padding, rowRect.y, rowRect.w, rowRect.h }, ui.dp(12.0f), theme.textDim, MuiAlign::Start, MuiAlign::Center);
@@ -1115,7 +1176,11 @@ namespace {
             }
 
             bool pressed;
-            if (row(ui, "character.folder." + std::to_string(index), rowRect, item == Item::FolderEntry && itemIndex == index, &pressed) && !scrolling) {
+            bool tapped = row(ui, entryId, rowRect, item == Item::FolderEntry && itemIndex == index, &pressed) && !scrolling;
+            if (tapped) {
+                ui.padSetFocus(entryId);
+            }
+            if (tapped || ui.padFocused(entryId)) {
                 select(Item::FolderEntry, index);
             }
 
@@ -1147,6 +1212,7 @@ namespace {
         float button = ui.dp(36.0f);
 
         float offset = ui.scroll("character.traits", rect, TRAIT_COUNT * rowHeight);
+        ui.padContainScroll("character.traits");
         bool scrolling = ui.isScrolling("character.traits");
 
         muiPushClip(rect);
@@ -1158,11 +1224,32 @@ namespace {
 
             std::string id = "character.traits." + std::to_string(trait);
             bool pressed;
-            if (row(ui, id, rowRect, item == Item::Trait && itemIndex == trait, &pressed, rowRect.right() - padding - ui.dp(96.0f)) && !scrolling) {
+            bool tapped = row(ui, id, rowRect, item == Item::Trait && itemIndex == trait, &pressed, rowRect.right() - padding - ui.dp(96.0f)) && !scrolling;
+            if (tapped) {
+                ui.padSetFocus(id);
+            }
+            if (tapped || ui.padFocused(id)) {
                 select(Item::Trait, trait);
             }
 
+            MuiRect focusRect = { rowRect.x, std::max(rowRect.y, rect.y), rowRect.w, std::min(rowRect.bottom(), rect.bottom()) - std::max(rowRect.y, rect.y) };
             bool selected = characterEditorIsTraitSelected(static_cast<Trait>(trait));
+            auto toggleTrait = [&]() {
+                select(Item::Trait, trait);
+                if (characterEditorToggleTrait(static_cast<Trait>(trait))) {
+                    _gsound_red_butt_press(-1, 0);
+                    selected = characterEditorIsTraitSelected(static_cast<Trait>(trait));
+                } else {
+                    showMistake(messagePair(kEditorTraitsUsed));
+                }
+            };
+            ui.padFocusRect(id, focusRect);
+            bool padAct = false;
+            int padStep = ui.padStepper(id, true, &padAct);
+            if (padAct || (padStep > 0 && !selected) || (padStep < 0 && selected)) {
+                toggleTrait();
+            }
+
             float dot = ui.dp(5.0f);
             float dotX = rowRect.x + padding + dot;
             if (selected) {
@@ -1175,13 +1262,10 @@ namespace {
             MuiRect buttonRect = { rowRect.right() - padding - buttonWidth, rowRect.y + (rowHeight - button) / 2.0f, buttonWidth, button };
             std::u32string label = selected ? ceText(kTextUntag, "Untag") : ceText(kTextTake, "Take");
             if (textButton(ui, id + ".toggle", buttonRect, label, false, true) && !scrolling) {
-                select(Item::Trait, trait);
-                if (characterEditorToggleTrait(static_cast<Trait>(trait))) {
-                    _gsound_red_butt_press(-1, 0);
-                } else {
-                    showMistake(messagePair(kEditorTraitsUsed));
-                }
+                ui.padSetFocus(id);
+                toggleTrait();
             }
+            ui.padOmitLast(id + ".toggle");
 
             std::u32string text = gameText(traitGetName(static_cast<Trait>(trait)));
             float labelX = dotX + dot + ui.dp(10.0f);
