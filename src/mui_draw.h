@@ -101,13 +101,19 @@ float muiFitTextSize(const std::u32string& text, float width, float size, float 
 // transparent), scaled with nearest filtering to keep pixel art crisp.
 SDL_Texture* muiArtTexture(const FrmId& frmId, int frame, int* width, int* height, int rotation = 0);
 // Painted picture (portraits, menu art) as `muiArtTexture` (first frame),
-// smooth scaling: it's shown much larger than drawn.
-SDL_Texture* muiPictureTexture(const FrmId& frmId, int* width, int* height);
+// smooth scaling: it's shown much larger than drawn. [sharpen]: with the
+// `art_upscale` setting on, redrawn at 2x (4x when small) by the pixel art
+// scaler first; [width] and [height] stay the art's own size. Not for
+// art drawn in tiles (each tile would be scaled apart).
+SDL_Texture* muiPictureTexture(const FrmId& frmId, int* width, int* height, bool sharpen = false);
+// The `art_upscale` setting.
+bool muiArtUpscale();
 // Line drawing (skilldex pictures: dark ink on paper) as a white texture of
 // the ink only, drawn tinted with `muiDrawTexture`; smooth scaling.
 SDL_Texture* muiLineArtTexture(const FrmId& frmId, int* width, int* height);
 void muiDrawTexture(SDL_Texture* texture, const MuiRect& rect, MuiColor tint = { 255, 255, 255, 255 });
-// Draws the part [source] (texture pixels) of the texture over [rect].
+// Draws the part [source] (texture pixels; art pixels for art redrawn
+// larger by the scaler) of the texture over [rect].
 void muiDrawTexturePart(SDL_Texture* texture, const SDL_Rect& source, const MuiRect& rect, MuiColor tint = { 255, 255, 255, 255 });
 // Fills [rect] without distortion, cropping equally from the source edges.
 void muiDrawTextureCover(SDL_Texture* texture, const MuiRect& rect, MuiColor tint = { 255, 255, 255, 255 });

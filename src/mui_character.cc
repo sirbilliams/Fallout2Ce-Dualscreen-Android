@@ -491,6 +491,12 @@ namespace {
         if (!enabled) {
             textColor = textColor.withAlpha(90);
         }
+        if (muiSkinFallout() && !muiSkinPipboy()) {
+            // The game's own button and lettering.
+            themedButton(ui, rect, pressed, primary);
+            muiGameButtonLabel(ui, rect, label, textColor);
+            return tapped && enabled;
+        }
         muiFillRoundRect(rect, ui.dp(6.0f), fill);
         muiStrokeRoundRect(rect, ui.dp(6.0f), ui.dp(1.0f), pressed ? theme.accent : theme.buttonBorder);
         float size = muiFitTextSize(label, rect.w - ui.dp(12.0f), ui.dp(14.0f), ui.dp(10.0f));
@@ -683,8 +689,11 @@ namespace {
             bool active = info.tab == tab;
             bool pressed;
             bool tapped = ui.touchable(info.id, tabRect, &pressed);
-            muiFillRoundRect(tabRect, ui.dp(6.0f), pressed ? theme.buttonPressed : (active ? theme.buttonPrimary : theme.button));
-            muiStrokeRoundRect(tabRect, ui.dp(6.0f), ui.dp(1.0f), active || pressed ? theme.accent : theme.buttonBorder);
+            // The Fallout theme: one of the game's buttons, lit when chosen.
+            if (!muiGameTab(ui, tabRect, pressed, active)) {
+                muiFillRoundRect(tabRect, ui.dp(6.0f), pressed ? theme.buttonPressed : (active ? theme.buttonPrimary : theme.button));
+                muiStrokeRoundRect(tabRect, ui.dp(6.0f), ui.dp(1.0f), active || pressed ? theme.accent : theme.buttonBorder);
+            }
             float size = muiFitTextSize(info.label, tabRect.w - ui.dp(10.0f), ui.dp(14.0f), ui.dp(10.0f));
             muiDrawTextAligned(info.label, tabRect, size, active && !pressed ? theme.buttonPrimaryText : theme.buttonText, MuiAlign::Center, MuiAlign::Center);
             if (info.tab == Tab::Perks && perkOwed) {

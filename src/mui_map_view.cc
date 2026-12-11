@@ -316,8 +316,8 @@ void MuiMapView::render(MuiContext& ui, float scale)
 void MuiMapView::build(MuiContext& ui, const std::string& id, const MuiRect& rect, const std::vector<MuiMapMarker>& markers, const std::vector<MuiMapLabel>* labels)
 {
     tappedTile = -1;
-    if (renderedTheme != settings.touch.bottom_theme) {
-        renderedTheme = settings.touch.bottom_theme;
+    if (renderedTheme != muiSurfaceTheme()) {
+        renderedTheme = muiSurfaceTheme();
         textureValid = false;
     }
     if (isEmpty()) {

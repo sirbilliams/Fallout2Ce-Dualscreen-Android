@@ -19,6 +19,7 @@ namespace fallout {
 
 // The theme is on for the surface being drawn (the bottom screen, `bottom_theme`
 // is 0).
+int muiSurfaceTheme();
 bool muiSkinFallout();
 bool muiSkinPipboy();
 void muiPipboyOverlay(MuiContext& ui);
@@ -61,8 +62,11 @@ bool muiGameDrawArt(MuiArtGroup group, const char* name, const MuiRect& dest, Mu
 // The part of the art that is ink (dark lines on the skilldex paper) in
 // [tint].
 bool muiGameDrawInk(MuiArtGroup group, const char* name, const MuiRect& dest, MuiColor tint);
-// A plate stretched over [dest] keeping its [corner] source pixels at [scale].
-bool muiGameDrawNineSlice(const char* name, const MuiRect& dest, int corner, float scale, MuiColor tint = { 255, 255, 255, 255 });
+// A plate stretched over [dest] keeping its [corner] source pixels at
+// [scale]. With [repeat] the edges are repeated at the art's pixel size
+// instead (stretched for HD art) and the middle is the game's metal in the
+// middle's color (the art's middle repeated if the metal is missing).
+bool muiGameDrawNineSlice(const char* name, const MuiRect& dest, int corner, float scale, MuiColor tint = { 255, 255, 255, 255 }, bool repeat = false);
 
 // Icons: the game's art where it has some, pixel art in its style elsewhere.
 // Returns false if there is none (the classic icons are drawn).
@@ -74,6 +78,9 @@ void muiGamePlate(MuiContext& ui, const MuiRect& rect, bool rivets);
 void muiGameWell(MuiContext& ui, const MuiRect& rect);
 void muiGameButton(MuiContext& ui, const MuiRect& rect, bool pressed, bool primary);
 void muiGameNamePlate(MuiContext& ui, float x, float y, const std::u32string& text);
+// A tab or a filter of a screen in the Fallout theme: the game's button,
+// red when [active]. False in the other themes (the caller draws its own).
+bool muiGameTab(MuiContext& ui, const MuiRect& rect, bool pressed, bool active);
 // A button's label: Heading font fitted to [rect].
 void muiGameButtonLabel(MuiContext& ui, const MuiRect& rect, const std::u32string& label, MuiColor color);
 // A lamp (toggle): amber when [on].

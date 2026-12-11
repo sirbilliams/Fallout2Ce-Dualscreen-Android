@@ -331,6 +331,10 @@ namespace {
         int dropFrom = -1;
         int dropTo = -1;
 
+        // Rows scrolled past the list's edge stay out of the header and footer.
+        const MuiRect* previousClip = ui.inputClip;
+        ui.inputClip = &rect;
+        muiPushClip(rect);
         for (int index = 0; index < count; index++) {
             MuiRect row = { rect.x, rect.y + index * (rowHeight + rowGap) - offset, rect.w, rowHeight };
             if (row.bottom() < rect.y || row.y > rect.bottom()) {
@@ -338,7 +342,7 @@ namespace {
             }
             std::string prefix = "mods.row." + std::to_string(index);
 
-            bool hover = isDragging && ui.pointerY() >= row.y && ui.pointerY() < row.bottom();
+            bool hover = isDragging && rect.contains(ui.pointerX(), ui.pointerY()) && row.contains(ui.pointerX(), ui.pointerY());
             muiFillRoundRect(row, ui.dp(theme.radius), hover ? theme.selected : theme.button);
             muiStrokeRoundRect(row, ui.dp(theme.radius), ui.dp(1.0f), index == dragged ? theme.accent : theme.buttonBorder);
 
@@ -359,11 +363,21 @@ namespace {
             std::u32string id = muiDecodeGameText(list.entries[index].id.c_str());
             muiDrawTextAligned(id, label, muiFitTextSize(id, label.w, ui.dp(15.0f), ui.dp(10.0f)), enabled ? theme.text : theme.textDim, MuiAlign::Start, MuiAlign::Center);
 
-            if (ui.button(prefix + ".up", up, U"^") && index > 0) {
+            // Arrows drawn, not typed: the game's fonts have no "^".
+            auto arrow = [&](const MuiRect& button, bool pointsUp) {
+                float half = button.w * 0.18f;
+                float tip = pointsUp ? -half : half;
+                muiFillConvex({ { button.centerX(), button.centerY() + tip }, { button.centerX() - half, button.centerY() - tip }, { button.centerX() + half, button.centerY() - tip } }, theme.buttonText);
+            };
+            bool moveUp = ui.button(prefix + ".up", up, U"");
+            arrow(up, true);
+            if (moveUp && index > 0) {
                 dropFrom = index;
                 dropTo = index - 1;
             }
-            if (ui.button(prefix + ".down", down, U"v") && index + 1 < count) {
+            bool moveDown = ui.button(prefix + ".down", down, U"");
+            arrow(down, false);
+            if (moveDown && index + 1 < count) {
                 dropFrom = index;
                 dropTo = index + 1;
             }
@@ -381,6 +395,8 @@ namespace {
                 dropTo = index;
             }
         }
+        muiPopClip();
+        ui.inputClip = previousClip;
 
         if (dropFrom != -1) {
             modListMove(&list, static_cast<size_t>(dropFrom), static_cast<size_t>(dropTo));

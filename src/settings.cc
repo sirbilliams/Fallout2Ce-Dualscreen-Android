@@ -419,6 +419,8 @@ void initSettingsRegistry(bool isMapper)
     SETTING(dialogue_tap_skip);
     SETTING(barter_confirm);
     SETTING_P(bottom_theme, clamp(0, 2));
+    SETTING_P(top_theme, clamp(0, 2));
+    SETTING(art_upscale);
     SETTING(reduce_motion);
     SETTING(gamepad_ui);
     SETTING(gamepad_bindings);
