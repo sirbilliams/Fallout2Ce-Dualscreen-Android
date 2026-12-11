@@ -750,7 +750,17 @@ namespace {
             muiAutomapDetail(live, true, &markers, &labels);
             if (live.dudeX >= 0) markers.push_back({ float(live.dudeX), float(live.dudeY), muiTheme().text, 5, MuiMapMarkerShape::Arrow });
         }
-        mapView.build(ui, "pipboy.map", detail.inset(ui.dp(4.0f)), markers, &labels);
+        // Center and Legend in a strip above the map, not over it (a pane too
+        // low for that keeps them on the map).
+        MuiRect mapRect = detail.inset(ui.dp(4.0f));
+        mapView.controlStrip = {};
+        if (mapRect.h >= ui.dp(150.0f)) {
+            MuiRect strip = { mapRect.x, mapRect.y, mapRect.w, ui.dp(32.0f) };
+            mapView.controlStrip = strip.inset(ui.dp(2.0f));
+            mapRect.y = strip.bottom() + ui.dp(4.0f);
+            mapRect.h -= strip.h + ui.dp(4.0f);
+        }
+        mapView.build(ui, "pipboy.map", mapRect, markers, &labels);
     }
 
     // Seen movies; the game plays the chosen one.

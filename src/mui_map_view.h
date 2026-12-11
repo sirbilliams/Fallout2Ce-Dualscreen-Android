@@ -103,9 +103,17 @@ public:
     int tappedTile = -1;
     // Width at the right edge another control occupies; CENTER/LEGEND stay clear of it.
     float reservedRight = 0.0f;
+    // Where Center and Legend go when the screen has a place for them
+    // outside the map (its right end); without one they are over the map.
+    MuiRect controlStrip = {};
+    bool showControls = true;
     // CENTER and LEGEND buttons of the last build (the legend keeps clear of them).
     MuiRect overlayButtons = {};
     bool allowWalk = true;
+    // The combat map handles taps on its own markers.
+    bool inertTaps = false;
+    bool tapStarted = false;
+    bool tapped = false;
 
     void build(MuiContext& ui, const std::string& id, const MuiRect& rect, const std::vector<MuiMapMarker>& markers, const std::vector<MuiMapLabel>* labels = nullptr);
 

@@ -353,7 +353,7 @@ namespace {
 
         MuiRect content;
         MuiRect tabs;
-        muiDialogLayout(ui, &content, &tabs);
+        muiDialogLayout(ui, &content, &tabs, creating ? 1 : 5);
 
         float gap = ui.dp(8.0f);
         float headerHeight = ui.dp(32.0f);
@@ -858,14 +858,19 @@ namespace {
                 }
                 muiFillRoundRect(chipRect, ui.dp(5.0f), pressed || selected ? kSelected : kListBackground);
                 muiStrokeRoundRect(chipRect, ui.dp(5.0f), ui.dp(1.0f), kWarning);
-                muiDrawTextAligned(text, chipRect, chipSize, kWarning, MuiAlign::Center, MuiAlign::Center);
+                muiDrawTextAligned(text, chipRect, muiFitTextSize(text, chipRect.w - ui.dp(8.0f), chipSize, minimumSize), kWarning, MuiAlign::Center, MuiAlign::Center);
                 x += chipRect.w + ui.dp(4.0f);
             }
 
             if (!any) {
                 std::u32string text = ceText(kTextNoConditions, "No conditions");
-                MuiRect textRect = { left.x + padding, y, left.w - padding, chipHeight };
-                muiDrawTextAligned(text, textRect, chipSize, theme.textDim, MuiAlign::Start, MuiAlign::Center);
+                // Inside its column: a wide face (the Pip-Boy's) ran into the
+                // derived stats next to it.
+                MuiRect textRect = { left.x + padding, y, left.w - padding * 2.0f, chipHeight };
+                float textSize = muiFitTextSize(text, textRect.w, chipSize, minimumSize);
+                muiPushClip(textRect);
+                muiDrawTextAligned(text, textRect, textSize, theme.textDim, MuiAlign::Start, MuiAlign::Center);
+                muiPopClip();
             }
         }
 

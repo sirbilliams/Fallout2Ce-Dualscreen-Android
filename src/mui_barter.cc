@@ -177,7 +177,7 @@ namespace {
 
         MuiRect content;
         MuiRect tabs;
-        muiDialogLayout(ui, &content, &tabs);
+        muiDialogLayout(ui, &content, &tabs, 3 + gameDialogSpeakerIsPartyMember());
 
         int tab = muiDialogTabs(ui, tabs, MuiDialogTab::Barter, true, gameDialogSpeakerIsPartyMember());
         if (tab == static_cast<int>(MuiDialogTab::Talk)) {
@@ -228,10 +228,16 @@ namespace {
 
         float nameSize = ui.dp(14.0f);
         std::u32string bartererName = muiDecodeGameText(objectGetName(view.barterer));
+        // The money is always whole, at the column's right edge; the name
+        // has the rest: smaller down to 11 dp, then cut short.
+        float nameWidth = sideWidth;
         if (!view.partyMemberBarter) {
-            bartererName += U"  $" + number(itemGetTotalCaps(view.barterer));
+            std::u32string money = U"$" + number(itemGetTotalCaps(view.barterer));
+            muiDrawTextAligned(money, { bartererX, headerY, sideWidth, rowHeight }, nameSize, theme.accent, MuiAlign::End, MuiAlign::Center);
+            nameWidth = std::max(sideWidth - muiTextWidth(money, nameSize) - ui.dp(8.0f), 0.0f);
         }
-        muiDrawTextAligned(bartererName, { bartererX, headerY, sideWidth, rowHeight }, nameSize, theme.accent, MuiAlign::Start, MuiAlign::Center);
+        float fittedNameSize = muiFitTextSize(bartererName, nameWidth, nameSize, ui.dp(11.0f));
+        muiDrawTextAligned(muiShortenText(bartererName, nameWidth, fittedNameSize), { bartererX, headerY, nameWidth, rowHeight }, fittedNameSize, theme.accent, MuiAlign::Start, MuiAlign::Center);
 
         // Filters and table titles.
         muiItemFilterRow(ui, "barter.filter.player", { playerX, filterY, sideWidth, rowHeight }, &playerFilter);

@@ -43,10 +43,12 @@
 #include "mouse.h"
 #include "movie.h"
 #include "mui.h"
+#include "mui_combat_panel.h"
 #include "mui_display_settings.h"
 #include "mui_map_view.h"
 #include "mui_notify.h"
 #include "mui_pad.h"
+#include "mui_screens.h"
 #include "object.h"
 #include "party_member.h"
 #include "perf_monitor.h"
@@ -69,6 +71,7 @@
 #include "touch_controls.h"
 #include "touch_hud.h"
 #include "touch_log.h"
+#include "trait.h"
 #include "window_manager.h"
 #include "world_view.h"
 #include "worldmap.h"
@@ -328,6 +331,14 @@ enum DevAutotestAction {
     DEV_AUTOTEST_ACTION_MUI_TAP_THEN_STALL,
     // Mobile UI widget `widget` is on screen ([a] 1) or not ([a] 0).
     DEV_AUTOTEST_ACTION_CHECK_WIDGET,
+    DEV_AUTOTEST_ACTION_NAV_SETTING,
+    DEV_AUTOTEST_ACTION_DUAL_SCREEN,
+    DEV_AUTOTEST_ACTION_CHECK_NAV_BAR,
+    DEV_AUTOTEST_ACTION_DASHBOARD_SETTING,
+    DEV_AUTOTEST_ACTION_CHECK_FULL_MAP,
+    DEV_AUTOTEST_ACTION_COMBAT_VIEW_SETTING,
+    DEV_AUTOTEST_ACTION_CHECK_COMBAT_VIEW,
+    DEV_AUTOTEST_ACTION_COMBAT_VIEW_FIXTURE,
     // Leaves the map for map file `widget`, elevation [a], tile [b] (-1 -
     // its entrance), as an exit grid does (`mapSetTransition`); logs the
     // party's size.
@@ -1352,6 +1363,7 @@ static int gDevAutotestTouchFrame = -1;
 // Frames to wait before the touch starts.
 static int gDevAutotestTouchDelay = 0;
 
+static unsigned int gDevAutotestMapWalks = 0;
 static int gDevAutotestWalkTarget = -1;
 static int gDevAutotestTouchStartTile = -1;
 
@@ -1526,6 +1538,109 @@ static void devAutotestAttachScript(Object* critter, const char* fileName)
     script->owner = critter;
     _scr_find_str_run_info(index, &(script->field_50), critter->sid);
     devAutotestLog("  script %s (index %d)\n", fileName, index);
+}
+
+// Use the map's living combatants and the actual LOS and shot tests. Place
+// two enemies on adjoining tiles and enough more to require row scrolling.
+static bool devAutotestArrangeCombatTargets(size_t count)
+{
+    static std::vector<Object*> actors;
+    actors.clear();
+    combatForEachCritter([](Object* actor) {
+        if (actor->elevation == gDude->elevation && (actor->flags & OBJECT_HIDDEN) == 0 && !objectIsPartyMember(actor)
+            && actor->data.critter.combat.team != gDude->data.critter.combat.team) {
+            actors.push_back(actor);
+        }
+    });
+    std::sort(actors.begin(), actors.end(), [](Object* a, Object* b) {
+        return objectGetDistanceBetween(gDude, a) < objectGetDistanceBetween(gDude, b);
+    });
+    std::vector<int> tiles = { gDude->tile };
+    std::set<int> seen = { gDude->tile };
+    for (size_t i = 0; i < tiles.size(); ++i) {
+        if (tileDistanceBetween(gDude->tile, tiles[i]) >= 6) continue;
+        for (int r = 0; r < ROTATION_COUNT; ++r) {
+            int tile = tileGetTileInDirection(tiles[i], static_cast<Rotation>(r), 1);
+            if (tile != -1 && seen.insert(tile).second) tiles.push_back(tile);
+        }
+    }
+    devAutotestLog("  arranging %zu combatants on %zu tiles, AP %d, state %d, player turn %d\n",
+        actors.size(), tiles.size(), gDude->data.critter.combat.ap, static_cast<int>(gCombatState), _combat_whose_turn() == gDude);
+    muiCombatView();
+    muiCombatSetAimMode(true);
+    size_t placed = 0;
+    int first = -1;
+    for (Object* actor : actors) {
+        Object* previousAttacker = actor->data.critter.combat.whoHitMe;
+        critterSetWhoHitMe(actor, gDude);
+        int original = actor->tile;
+        size_t placedBefore = placed;
+        for (int tile : tiles) {
+            int distance = tileDistanceBetween(gDude->tile, tile);
+            if (distance < (placed >= 2 ? 3 : 1)
+                || (placed == 1 && tileDistanceBetween(first, tile) != 1)
+                || _obj_blocking_at(actor, tile, gDude->elevation) != nullptr) continue;
+            Rect dirty;
+            if (objectSetLocation(actor, tile, actor->elevation, &dirty) == -1) continue;
+            auto visible = muiCombatTargets();
+            bool active = std::any_of(visible.begin(), visible.end(), [actor](const MuiCombatTarget& target) {
+                return target.combatant.critter == actor && target.active;
+            });
+            if (active) {
+                if (placed == 0) first = tile;
+                ++placed;
+                break;
+            }
+            objectSetLocation(actor, original, actor->elevation, &dirty);
+        }
+        if (placed == placedBefore) {
+            critterSetWhoHitMe(actor, previousAttacker);
+        }
+        if (placed == count) break;
+    }
+    muiCombatSetAimMode(false);
+    devAutotestLog("  combat fixture: %zu reachable enemies, first tile %d\n", placed, first);
+    return placed == count;
+}
+
+// Combat scripts address rows by rank. The UI addresses them by combatant.
+static std::string devAutotestWidgetId(const char* widget)
+{
+    if (widget == nullptr) {
+        return {};
+    }
+    std::string id = widget;
+    if (id.rfind("combat.part.", 0) == 0) {
+        return muiCombatTargetWidgetId(id, muiCombatAimTarget());
+    }
+
+    for (const std::string prefix : { "combat.list.enemy.", "combat.enemy.", "combat.aim.", "combat.target." }) {
+        if (id.rfind(prefix, 0) != 0) {
+            continue;
+        }
+        const char* rank = widget + prefix.size();
+        char* end;
+        long index = strtol(rank, &end, 10);
+        if (end == rank || *end != '\0' || index < 0) {
+            break;
+        }
+        auto targets = muiCombatTargets();
+        for (const MuiCombatTarget& target : targets) {
+            std::string key = muiCombatTargetWidgetId(prefix.substr(0, prefix.size() - 1), target.combatant);
+            if (prefix == "combat.target.") {
+                float x;
+                float y;
+                if (!muiGetWidgetCenter(key.c_str(), &x, &y)) {
+                    continue;
+                }
+            }
+            if (index-- == 0) {
+                return key;
+            }
+        }
+        return {};
+    }
+    return id;
 }
 
 static Object* devAutotestFindNearestCritter()
@@ -1900,8 +2015,10 @@ static const DevAutotestStep kDevAutotestLayoutPreviewSteps[] = {
     { DEV_AUTOTEST_ACTION_CHECK_WIDGET, 1, 0, 0, 1, "l07_layout_visible", "prefs.rows.920.2" },
     { DEV_AUTOTEST_ACTION_MUI_TAP, 0, 0, 0, 20, "l08_layout_preview", "prefs.rows.920.2" },
     { DEV_AUTOTEST_ACTION_MUI_TAP, 0, 0, 0, 20, "l09_nav_preview", "prefs.rows.924.2" },
+    // Four navigation choices wrap under their label on a narrow screen.
+    { DEV_AUTOTEST_ACTION_DISPLAY_FIXTURE, 9, 520, 0, 10, "l09b_dialogue_rows" },
     { DEV_AUTOTEST_ACTION_MUI_TAP, 0, 0, 0, 20, "l10_dialogue_preview", "prefs.rows.940.2" },
-    { DEV_AUTOTEST_ACTION_DISPLAY_FIXTURE, 9, 700, 0, 10, "l11_theme_rows" },
+    { DEV_AUTOTEST_ACTION_DISPLAY_FIXTURE, 9, 760, 0, 10, "l11_theme_rows" },
     { DEV_AUTOTEST_ACTION_MUI_TAP, 0, 0, 0, 20, "l13_theme_preview", "prefs.rows.960.1" },
     { DEV_AUTOTEST_ACTION_DISPLAY_CHECK, 0, 2, 0, 1, "l14_preview_assert" },
     { DEV_AUTOTEST_ACTION_MUI_TAP, 0, 0, 0, 20, "l15_cancel", "prefs.back" },
@@ -2176,8 +2293,8 @@ static const DevAutotestStep kDevAutotestCombatScreensSteps[] = {
     { DEV_AUTOTEST_ACTION_MUI_TAP, 0, 0, 0, 30, "x05_inventory_blocked", "character.nav.inventory" },
     { DEV_AUTOTEST_ACTION_MUI_TAP, 0, 0, 0, 180, "x05b_map", "character.nav.map" },
     { DEV_AUTOTEST_ACTION_NONE, 0, 0, 0, 5, "x05c_map_unavailable" },
-    { DEV_AUTOTEST_ACTION_MUI_TAP, 0, 0, 0, 30, "x05d_map_inventory_blocked", "automap.inventory" },
-    { DEV_AUTOTEST_ACTION_MUI_TAP, 0, 0, 0, 40, "x05e_character", "automap.character" },
+    { DEV_AUTOTEST_ACTION_MUI_TAP, 0, 0, 0, 30, "x05d_map_inventory_blocked", "automap.nav.inventory" },
+    { DEV_AUTOTEST_ACTION_MUI_TAP, 0, 0, 0, 40, "x05e_character", "automap.nav.character" },
     { DEV_AUTOTEST_ACTION_SET_ACTION_POINTS, 10, 0, 0, 5, "x06_ap_10" },
     { DEV_AUTOTEST_ACTION_MUI_TAP, 0, 0, 0, 40, "x07_inventory", "character.nav.inventory" },
     { DEV_AUTOTEST_ACTION_LOG_COMBAT, 0, 0, 0, 1, "x07b_state" },
@@ -2259,6 +2376,146 @@ static const DevAutotestStep kDevAutotestMapPartySteps[] = {
     { DEV_AUTOTEST_ACTION_LOG_PARTY_CONTROL, 8, 74, 12, 1, "mp13_control_proof" },
 };
 
+// The screens `navbar` doesn't open, on the bottom screen with the bottom
+// bar, over a loaded save (`--dev-load-game=<slot>`, one that has a Pip-Boy):
+// Pip-Boy sections, save, load, settings.
+static const DevAutotestStep kDevAutotestBottomTourSteps[] = {
+    { DEV_AUTOTEST_ACTION_NONE, 0, 0, 0, 30, "bt00_map" },
+    { DEV_AUTOTEST_ACTION_NAV_SETTING, 3, 0, 0, 5, "bt01_bottom_bar" },
+    { DEV_AUTOTEST_ACTION_COMMAND, static_cast<int>(GameCommandType::Pipboy), 0, 0, 60, "bt02_pipboy" },
+    { DEV_AUTOTEST_ACTION_CHECK_NAV_BAR, 5, 1, 0, 1, "bt02b_bar_assert", "pipboy" },
+    { DEV_AUTOTEST_ACTION_MUI_TAP, 0, 0, 0, 30, "bt03_pipboy_data", "pipboy.section.data" },
+    { DEV_AUTOTEST_ACTION_MUI_TAP, 0, 0, 0, 30, "bt04_pipboy_maps", "pipboy.section.maps" },
+    { DEV_AUTOTEST_ACTION_MUI_TAP, 0, 0, 0, 30, "bt05_closed", "pipboy.back" },
+    { DEV_AUTOTEST_ACTION_COMMAND, static_cast<int>(GameCommandType::Menu), 0, 0, 40, "bt06_menu" },
+    { DEV_AUTOTEST_ACTION_MUI_TAP, 0, 0, 0, 40, "bt07_save", "menu.save" },
+    { DEV_AUTOTEST_ACTION_MUI_TAP, 0, 0, 0, 30, "bt08_closed", "loadsave.back" },
+    { DEV_AUTOTEST_ACTION_COMMAND, static_cast<int>(GameCommandType::Menu), 0, 0, 40, "bt09_menu" },
+    { DEV_AUTOTEST_ACTION_MUI_TAP, 0, 0, 0, 40, "bt10_load", "menu.load" },
+    { DEV_AUTOTEST_ACTION_MUI_TAP, 0, 0, 0, 30, "bt11_closed", "loadsave.back" },
+    { DEV_AUTOTEST_ACTION_COMMAND, static_cast<int>(GameCommandType::Menu), 0, 0, 40, "bt12_menu" },
+    { DEV_AUTOTEST_ACTION_MUI_TAP, 0, 0, 0, 40, "bt13_settings", "menu.settings" },
+    { DEV_AUTOTEST_ACTION_MUI_TAP, 0, 0, 0, 30, "bt14_settings_display", "prefs.sections.3" },
+    { DEV_AUTOTEST_ACTION_MUI_TAP, 0, 0, 0, 30, "bt15_closed", "prefs.back" },
+};
+
+// `[touch] screen_nav` 3, the bottom bar: Back and the four screens in one
+// row along the bottom edge of the bottom screen; the rail again when the
+// screen moves to the top one.
+static const DevAutotestStep kDevAutotestNavBarSteps[] = {
+    { DEV_AUTOTEST_ACTION_NONE, 0, 0, 0, 30, "n00_start" },
+    { DEV_AUTOTEST_ACTION_LOAD_GAME, 0, 0, 0, 120, "n00_map" },
+    { DEV_AUTOTEST_ACTION_NAV_SETTING, 3, 0, 0, 5, "n01_bottom_bar" },
+    { DEV_AUTOTEST_ACTION_COMMAND, static_cast<int>(GameCommandType::Inventory), 0, 0, 60, "n02_inventory" },
+    { DEV_AUTOTEST_ACTION_CHECK_NAV_BAR, 5, 1, 0, 1, "n03_bar_assert", "inventory" },
+    { DEV_AUTOTEST_ACTION_MUI_TAP, 0, 0, 0, 60, "n04_character", "inventory.character" },
+    { DEV_AUTOTEST_ACTION_CHECK_NAV_BAR, 5, 1, 0, 1, "n05_bar_assert", "character.nav" },
+    { DEV_AUTOTEST_ACTION_MUI_TAP, 0, 0, 0, 60, "n06_map", "character.nav.map" },
+    { DEV_AUTOTEST_ACTION_CHECK_NAV_BAR, 5, 1, 0, 1, "n07_bar_assert", "automap.nav" },
+    // Dual screen off: the same screen on the top surface, with the rail.
+    { DEV_AUTOTEST_ACTION_DUAL_SCREEN, 0, 0, 0, 30, "n08_single" },
+    { DEV_AUTOTEST_ACTION_CHECK_NAV_BAR, 0, 0, 0, 1, "n09_rail_assert", "automap.nav" },
+    { DEV_AUTOTEST_ACTION_MUI_TAP, 0, 0, 0, 30, "n10_back", "automap.nav.back" },
+};
+
+// `[touch] dashboard_layout` 3, the Full map dashboard: the live map over
+// one row of buttons (hud.21 quick slots, hud.22 More: `HudElementId`), the
+// rest in the More list; the classic dashboard again after it.
+static const DevAutotestStep kDevAutotestFullMapSteps[] = {
+    { DEV_AUTOTEST_ACTION_NONE, 0, 0, 0, 30, "f00_start" },
+    { DEV_AUTOTEST_ACTION_LOAD_GAME, 0, 0, 0, 120, "f00_map" },
+    { DEV_AUTOTEST_ACTION_DASHBOARD_SETTING, 3, 0, 0, 20, "f01_full_map" },
+    { DEV_AUTOTEST_ACTION_CHECK_FULL_MAP, 1, 0, 0, 1, "f02_assert" },
+    { DEV_AUTOTEST_ACTION_CHECK_FULL_MAP, 3, 0, 0, 1, "f02_walk_baseline" },
+    { DEV_AUTOTEST_ACTION_MUI_TAP, 0, 0, 0, 20, "f02_center", "hud.livemap.center" },
+    { DEV_AUTOTEST_ACTION_MUI_TAP, 0, 0, 0, 20, "f02_legend", "hud.livemap.legend" },
+    // The map's corner button opens the map screen.
+    { DEV_AUTOTEST_ACTION_MUI_TAP, 0, 0, 0, 60, "f02a_open_map", "hud.livemap.open" },
+    { DEV_AUTOTEST_ACTION_CHECK_WIDGET, 1, 0, 0, 1, "f02b_map_screen", "automap.nav.back" },
+    { DEV_AUTOTEST_ACTION_MUI_TAP, 0, 0, 0, 40, "f02c_back", "automap.nav.back" },
+    { DEV_AUTOTEST_ACTION_MUI_TAP, 0, 0, 0, 20, "f03_more", "hud.22" },
+    { DEV_AUTOTEST_ACTION_CHECK_WIDGET, 1, 0, 0, 1, "f04_more_list", "hud.more.0" },
+    { DEV_AUTOTEST_ACTION_MUI_TAP, 0, 0, 0, 40, "f04a_map", "hud.more.3" },
+    { DEV_AUTOTEST_ACTION_CHECK_WIDGET, 1, 0, 0, 1, "f04b_map_open", "automap.nav.back" },
+    { DEV_AUTOTEST_ACTION_MUI_TAP, 0, 0, 0, 30, "f04c_back", "automap.nav.back" },
+    { DEV_AUTOTEST_ACTION_MUI_TAP, 0, 0, 0, 20, "f04d_more", "hud.22" },
+    { DEV_AUTOTEST_ACTION_MUI_TAP, 0, 0, 0, 30, "f04e_messages", "hud.more.4" },
+    { DEV_AUTOTEST_ACTION_CHECK_WIDGET, 1, 0, 0, 1, "f04f_messages_open", "hud.log.surface" },
+    { DEV_AUTOTEST_ACTION_MUI_TAP, 0, 0, 0, 20, "f04g_log_tap", "hud.log.surface" },
+    { DEV_AUTOTEST_ACTION_MUI_DRAG_BY, 0, -0.1f, 0, 40, "f04h_log_scroll", "hud.log.surface" },
+    { DEV_AUTOTEST_ACTION_CHECK_FULL_MAP, 4, 0, 0, 1, "f04i_no_walk" },
+    { DEV_AUTOTEST_ACTION_MUI_TAP, 0, 0, 0, 20, "f04j_more", "hud.22" },
+    { DEV_AUTOTEST_ACTION_MUI_TAP, 0, 0, 0, 20, "f04k_close_messages", "hud.more.4" },
+    { DEV_AUTOTEST_ACTION_MUI_TAP, 0, 0, 0, 20, "f04l_more", "hud.22" },
+    // Sneak from the list: its indicator on the caption's line.
+    { DEV_AUTOTEST_ACTION_MUI_TAP, 0, 0, 0, 40, "f05_sneak", "hud.more.1" },
+    { DEV_AUTOTEST_ACTION_CHECK_WIDGET, 0, 0, 0, 1, "f06_list_closed", "hud.more.0" },
+    { DEV_AUTOTEST_ACTION_MUI_TAP, 0, 0, 0, 20, "f07_quick_slots", "hud.21" },
+    { DEV_AUTOTEST_ACTION_CHECK_WIDGET, 1, 0, 0, 1, "f08_slots_open", "hotbar.0" },
+    { DEV_AUTOTEST_ACTION_CHECK_FULL_MAP, 1, 1, 0, 1, "f09_assert" },
+    { DEV_AUTOTEST_ACTION_MUI_TAP, 0, 0, 0, 20, "f10_slots_closed", "hud.21" },
+    { DEV_AUTOTEST_ACTION_CHECK_WIDGET, 0, 0, 0, 1, "f11_slots_closed", "hotbar.0" },
+    { DEV_AUTOTEST_ACTION_MUI_TAP, 0, 0, 0, 20, "f12_more", "hud.22" },
+    // Skills from the list: the skills open on this screen, next to More.
+    { DEV_AUTOTEST_ACTION_MUI_TAP, 0, 0, 0, 40, "f13_skills", "hud.more.0" },
+    { DEV_AUTOTEST_ACTION_CHECK_FULL_MAP, 2, 0, 0, 1, "f13b_skills_here", "skills.0" },
+    { DEV_AUTOTEST_ACTION_MUI_TAP, 0, 0, 0, 40, "f13c_sneak_off", "skills.0" },
+    { DEV_AUTOTEST_ACTION_DASHBOARD_SETTING, 0, 0, 0, 20, "f14_classic" },
+    { DEV_AUTOTEST_ACTION_CHECK_FULL_MAP, 0, 0, 0, 1, "f15_classic_assert" },
+};
+
+// `[touch] combat_view`: the list (1) and the map (2) of the enemies on the
+// bottom screen in a fight, the switch between them (hud.24), aim mode
+// (hud.23) in both, an attack by a tap on a marker, end turn (hud.11).
+static const DevAutotestStep kDevAutotestCombatViewsSteps[] = {
+    { DEV_AUTOTEST_ACTION_NONE, 0, 0, 0, 30, "cv00_dashboard" },
+    { DEV_AUTOTEST_ACTION_SET_GAME_HOUR, 1200, 0, 0, 20, "cv00a_noon" },
+    { DEV_AUTOTEST_ACTION_EQUIP_ITEM, 9, HAND_RIGHT, 0, 20, "cv00b_smg" },
+    { DEV_AUTOTEST_ACTION_GIVE_ITEM, 29, 40, 0, 1, "cv01_give_ammo" },
+    { DEV_AUTOTEST_ACTION_COMBAT_VIEW_SETTING, 1, 1, 0, 5, "cv02_list_setting" },
+    { DEV_AUTOTEST_ACTION_MOVE_NEAR_CRITTER, 4, 0, 0, 20, "cv03_near_critter" },
+    { DEV_AUTOTEST_ACTION_START_COMBAT, 0, 0, 0, 60, "cv04_combat" },
+    { DEV_AUTOTEST_ACTION_MOVE_NEAR_CRITTER, 3, 1, 0, 20, "cv04a_clear_shot" },
+    { DEV_AUTOTEST_ACTION_COMBAT_VIEW_FIXTURE, 0, 0, 0, 30, "cv04b_cluster" },
+    { DEV_AUTOTEST_ACTION_LOG_COMBAT, 0, 0, 0, 1, "cv04b_state" },
+    { DEV_AUTOTEST_ACTION_CHECK_COMBAT_VIEW, 1, 0, 0, 1, "cv05_list_assert" },
+    { DEV_AUTOTEST_ACTION_CHECK_WIDGET, 0, 0, 0, 1, "cv05a_seventh_hidden", "combat.list.enemy.6" },
+    { DEV_AUTOTEST_ACTION_MUI_DRAG_BY, 0, -0.22f, 0, 50, "cv05a_swipe_from_row", "combat.list.enemy.2" },
+    { DEV_AUTOTEST_ACTION_CHECK_WIDGET, 1, 0, 0, 1, "cv05b_seventh_row", "combat.list.enemy.6" },
+    { DEV_AUTOTEST_ACTION_MUI_DRAG, 0, 0, 0, 50, "cv05c_swipe_back", "combat.list.enemy.2", "combat.list.enemy.6" },
+    { DEV_AUTOTEST_ACTION_MUI_TAP, 0, 0, 0, 20, "cv06_aim_on", "hud.23" },
+    { DEV_AUTOTEST_ACTION_COMBAT_VIEW_FIXTURE, 4, 0, 0, 1, "cv06a_aim_enabled" },
+    { DEV_AUTOTEST_ACTION_MUI_TAP, 0, 0, 0, 30, "cv07_list_body", "combat.list.enemy.0" },
+    { DEV_AUTOTEST_ACTION_CHECK_WIDGET, 1, 0, 0, 1, "cv08_body_shown", "combat.part.4" },
+    { DEV_AUTOTEST_ACTION_MUI_TAP, 0, 0, 0, 20, "cv09_body_back", "combat.aim.back" },
+    { DEV_AUTOTEST_ACTION_MUI_TAP, 0, 0, 0, 30, "cv10_map", "hud.24" },
+    { DEV_AUTOTEST_ACTION_CHECK_COMBAT_VIEW, 2, 0, 0, 1, "cv11_map_assert" },
+    // The fixture puts two targets under this tap.
+    { DEV_AUTOTEST_ACTION_MUI_TAP, 0, 0, 0, 30, "cv12_chooser", "combat.target.0" },
+    { DEV_AUTOTEST_ACTION_CHECK_WIDGET, 1, 0, 0, 1, "cv12_chooser_second", "hud.targets.1" },
+    { DEV_AUTOTEST_ACTION_MUI_TAP, 0, 0, 0, 30, "cv12b_map_body", "hud.targets.0" },
+    { DEV_AUTOTEST_ACTION_CHECK_WIDGET, 1, 0, 0, 1, "cv13_body_shown", "combat.part.4" },
+    { DEV_AUTOTEST_ACTION_MUI_TAP, 0, 0, 0, 20, "cv14_body_back", "combat.aim.back" },
+    { DEV_AUTOTEST_ACTION_MUI_TAP, 0, 0, 0, 20, "cv15_aim_off", "hud.23" },
+    { DEV_AUTOTEST_ACTION_CHECK_COMBAT_VIEW, 2, 0, 0, 1, "cv16_map_assert" },
+    { DEV_AUTOTEST_ACTION_COMBAT_VIEW_FIXTURE, 5, 0, 0, 8, "cv16a_second_finger", "combat.target.0" },
+    { DEV_AUTOTEST_ACTION_COMBAT_VIEW_FIXTURE, 6, 0, 0, 1, "cv16b_no_attack" },
+    { DEV_AUTOTEST_ACTION_MUI_TAP, 0, 0, 0, 30, "cv17_chooser", "combat.target.0" },
+    { DEV_AUTOTEST_ACTION_CHECK_WIDGET, 1, 0, 0, 1, "cv17_chooser_second", "hud.targets.1" },
+    { DEV_AUTOTEST_ACTION_MUI_TAP, 0, 0, 0, 120, "cv17a_attack", "hud.targets.0" },
+    { DEV_AUTOTEST_ACTION_LOG_COMBAT, 0, 0, 0, 1, "cv17b_state" },
+    { DEV_AUTOTEST_ACTION_CHECK_COMBAT_VIEW, 3, 0, 0, 1, "cv18_attacked" },
+    { DEV_AUTOTEST_ACTION_MUI_TAP, 0, 0, 0, 30, "cv19_quick_slots", "hud.21" },
+    { DEV_AUTOTEST_ACTION_MUI_TAP, 0, 0, 0, 30, "cv20_more", "hud.22" },
+    { DEV_AUTOTEST_ACTION_CHECK_WIDGET, 1, 0, 0, 1, "cv21_more_list", "hud.more.0" },
+    { DEV_AUTOTEST_ACTION_COMBAT_VIEW_FIXTURE, 1, 0, 0, 20, "cv22_close_more" },
+    { DEV_AUTOTEST_ACTION_CHECK_WIDGET, 0, 0, 0, 1, "cv22a_closed", "hud.more.0" },
+    { DEV_AUTOTEST_ACTION_CHECK_WIDGET, 1, 0, 0, 1, "cv22b_end_turn_shown", "hud.11" },
+    { DEV_AUTOTEST_ACTION_COMBAT_VIEW_FIXTURE, 2, 0, 0, 1, "cv22c_turn_before" },
+    { DEV_AUTOTEST_ACTION_MUI_TAP, 0, 0, 0, 24, "cv23_end_turn", "hud.11" },
+    { DEV_AUTOTEST_ACTION_COMBAT_VIEW_FIXTURE, 3, 0, 0, 1, "cv23b_turn_advanced" },
+};
+
 static const DevAutotestStep kDevAutotestDualScreenSteps[] = {
     { DEV_AUTOTEST_ACTION_NONE, 0, 0, 0, 30, "d00_start" },
     { DEV_AUTOTEST_ACTION_LOAD_GAME, 0, 0, 0, 120, "d01_dashboard" },
@@ -2317,9 +2574,9 @@ static const DevAutotestStep kDevAutotestAutomapSteps[] = {
     { DEV_AUTOTEST_ACTION_PINCH, 0.2f, 0.2f, 0.08f, 20, "a04_two_finger_pan" },
     { DEV_AUTOTEST_ACTION_MUI_TAP, 0, 0, 0, 30, "a05_details", "automap.details" },
     { DEV_AUTOTEST_ACTION_MUI_TAP, 0, 0, 0, 30, "a06_sensor", "automap.sensor" },
-    { DEV_AUTOTEST_ACTION_MUI_TAP, 0, 0, 0, 60, "a07_to_pipboy", "automap.pipboy" },
+    { DEV_AUTOTEST_ACTION_MUI_TAP, 0, 0, 0, 60, "a07_to_pipboy", "automap.nav.pipboy" },
     { DEV_AUTOTEST_ACTION_MUI_TAP, 0, 0, 0, 60, "a08_to_map", "pipboy.map" },
-    { DEV_AUTOTEST_ACTION_MUI_TAP, 0, 0, 0, 40, "a09_closed", "automap.back" },
+    { DEV_AUTOTEST_ACTION_MUI_TAP, 0, 0, 0, 40, "a09_closed", "automap.nav.back" },
 };
 
 // Game movies through the mobile UI player; a tap skips.
@@ -2464,15 +2721,17 @@ static const DevAutotestStep kDevAutotestCombatPanelSteps[] = {
     { DEV_AUTOTEST_ACTION_MUI_LONG_PRESS, 45, 0, 0, 20, "k07_long_press_grenade", "inventory.pid.25" },
     { DEV_AUTOTEST_ACTION_MUI_TAP, 0, 0, 0, 20, "k08_slot_3", "inventory.quickuse.2" },
     { DEV_AUTOTEST_ACTION_BACK, 0, 0, 0, 40, "k09_dashboard_hotbar" },
+    { DEV_AUTOTEST_ACTION_COMBAT_VIEW_SETTING, 0, 1, 0, 1, "k09a_classic" },
     { DEV_AUTOTEST_ACTION_MOVE_NEAR_CRITTER, 4, 0, 0, 20, "k10_near_critter" },
     { DEV_AUTOTEST_ACTION_START_COMBAT, 0, 0, 0, 60, "k11_combat_panel" },
+    { DEV_AUTOTEST_ACTION_COMBAT_VIEW_FIXTURE, 7, 0, 0, 5, "k11a_hostile_targets" },
     { DEV_AUTOTEST_ACTION_LOG_COMBAT, 0, 0, 0, 1, "k11b_state" },
     { DEV_AUTOTEST_ACTION_MUI_TAP, 0, 0, 0, 60, "k12_hotbar_stimpak", "hotbar.0" },
     { DEV_AUTOTEST_ACTION_LOG_COMBAT, 0, 0, 0, 1, "k12b_state" },
     { DEV_AUTOTEST_ACTION_MUI_TAP, 0, 0, 0, 30, "k13_aim", "combat.aim.1" },
     { DEV_AUTOTEST_ACTION_MUI_TAP, 0, 0, 0, 120, "k14_torso_shot", "combat.part.4" },
     { DEV_AUTOTEST_ACTION_LOG_COMBAT, 0, 0, 0, 1, "k14b_state" },
-    { DEV_AUTOTEST_ACTION_MUI_TAP, 0, 0, 0, 120, "k15_attack", "combat.enemy.1" },
+    { DEV_AUTOTEST_ACTION_MUI_TAP, 0, 0, 0, 120, "k15_attack", "combat.enemy.0" },
     { DEV_AUTOTEST_ACTION_LOG_COMBAT, 0, 0, 0, 1, "k15b_state" },
     { DEV_AUTOTEST_ACTION_MUI_TAP, 0, 0, 0, 120, "k16_reload", "hotbar.1" },
     { DEV_AUTOTEST_ACTION_MUI_TAP, 0, 0, 0, 6, "k17_end_turn", "combat.endturn" },
@@ -2489,9 +2748,7 @@ static const DevAutotestStep kDevAutotestCombatPanelSteps[] = {
         { DEV_AUTOTEST_ACTION_TIME_DUDE_ANIMATION, 0, 4, ROTATION_SW, 200, prefix "_walk" },       \
         { DEV_AUTOTEST_ACTION_TIME_DUDE_ANIMATION, 1, 4, ROTATION_NE, 200, prefix "_run" },        \
         { DEV_AUTOTEST_ACTION_TIME_DUDE_ANIMATION, 2, ANIM_THROW_PUNCH, 0, 120, prefix "_punch" }, \
-    {                                                                                              \
-        DEV_AUTOTEST_ACTION_LOG_ANIMATION_SOUND, 0, 0, 0, 1, prefix "_burst_sound", "WAH2XXX2"     \
-    }
+        { DEV_AUTOTEST_ACTION_LOG_ANIMATION_SOUND, 0, 0, 0, 1, prefix "_burst_sound", "WAH2XXX2" }
 
 static const DevAutotestStep kDevAutotestCombatSpeedSteps[] = {
     { DEV_AUTOTEST_ACTION_NONE, 0, 0, 0, 30, "v00_start" },
@@ -2904,6 +3161,41 @@ static void devAutotestPrepareSaves()
     lsgMobileRefreshSlots();
 }
 
+// The bottom screen the scenarios that need one get on a desktop: the AYN
+// Thor's, or the one `--dev-bottom-test=<width>x<height>@<density>` names
+// (other shapes of second screens).
+static int gDevAutotestBottomWidth = 1240;
+static int gDevAutotestBottomHeight = 1080;
+static float gDevAutotestBottomDensity = 2.6f;
+static bool gDevAutotestBottomTestOn = false;
+
+#ifndef __ANDROID__
+static void devAutotestBottomTest()
+{
+    gDevAutotestBottomTestOn = true;
+    bottomScreenSetTest(gDevAutotestBottomWidth, gDevAutotestBottomHeight, gDevAutotestBottomDensity);
+}
+#endif
+
+void devAutotestSetBottomTest(const char* spec)
+{
+    int width;
+    int height;
+    float density;
+    if (sscanf(spec, "%dx%d@%f", &width, &height, &density) != 3 || width < 320 || height < 240 || density < 0.5f || density > 8.0f) {
+        fprintf(stderr, "--dev-bottom-test: expected <width>x<height>@<density>, got %s\n", spec);
+        return;
+    }
+
+    gDevAutotestBottomWidth = width;
+    gDevAutotestBottomHeight = height;
+    gDevAutotestBottomDensity = density;
+    // The option alone gives any scenario the test's bottom screen.
+#ifndef __ANDROID__
+    devAutotestBottomTest();
+#endif
+}
+
 void devAutotestSetScenario(const char* name)
 {
     if (strcmp(name, "worldmap") == 0) {
@@ -2924,19 +3216,19 @@ void devAutotestSetScenario(const char* name)
         gDevAutotestSteps = readability ? kDevAutotestReadabilitySteps : kDevAutotestFramePaceSteps;
         gDevAutotestStepCount = readability ? sizeof(kDevAutotestReadabilitySteps) / sizeof(kDevAutotestReadabilitySteps[0]) : sizeof(kDevAutotestFramePaceSteps) / sizeof(kDevAutotestFramePaceSteps[0]);
 #ifndef __ANDROID__
-        bottomScreenSetTest(1240, 1080, 2.6f);
+        devAutotestBottomTest();
 #endif
     } else if (strcmp(name, "layoutpreview") == 0) {
         gDevAutotestSteps = kDevAutotestLayoutPreviewSteps;
         gDevAutotestStepCount = sizeof(kDevAutotestLayoutPreviewSteps) / sizeof(kDevAutotestLayoutPreviewSteps[0]);
 #ifndef __ANDROID__
-        bottomScreenSetTest(1240, 1080, 2.6f);
+        devAutotestBottomTest();
 #endif
     } else if (strcmp(name, "displayproof") == 0) {
         gDevAutotestSteps = kDevAutotestDisplaySteps;
         gDevAutotestStepCount = sizeof(kDevAutotestDisplaySteps) / sizeof(kDevAutotestDisplaySteps[0]);
 #ifndef __ANDROID__
-        bottomScreenSetTest(1240, 1080, 2.6f);
+        devAutotestBottomTest();
 #endif
     } else if (strcmp(name, "controls") == 0 || strcmp(name, "controlsclassic") == 0 || strcmp(name, "controlsfallout") == 0) {
         gDevAutotestControlsTheme = strcmp(name, "controlsfallout") == 0 ? 0 : strcmp(name, "controlsclassic") == 0 ? 1
@@ -2944,14 +3236,14 @@ void devAutotestSetScenario(const char* name)
         gDevAutotestSteps = kDevAutotestControlsSteps;
         gDevAutotestStepCount = sizeof(kDevAutotestControlsSteps) / sizeof(kDevAutotestControlsSteps[0]);
 #ifndef __ANDROID__
-        bottomScreenSetTest(1240, 1080, 2.6f);
+        devAutotestBottomTest();
 #endif
     } else if (strncmp(name, "settingsshots", 13) == 0) {
         gDevAutotestControlsTheme = name[13] != '\0' ? name[13] - '0' : 2;
         gDevAutotestSteps = kDevAutotestSettingsShotsSteps;
         gDevAutotestStepCount = sizeof(kDevAutotestSettingsShotsSteps) / sizeof(kDevAutotestSettingsShotsSteps[0]);
 #ifndef __ANDROID__
-        bottomScreenSetTest(1240, 1080, 2.6f);
+        devAutotestBottomTest();
 #endif
     } else if (strcmp(name, "preferences") == 0) {
         gDevAutotestSteps = kDevAutotestPreferencesSteps;
@@ -3000,42 +3292,66 @@ void devAutotestSetScenario(const char* name)
     } else if (strcmp(name, "pipboy") == 0) {
         gDevAutotestSteps = kDevAutotestPipboySteps;
         gDevAutotestStepCount = sizeof(kDevAutotestPipboySteps) / sizeof(kDevAutotestPipboySteps[0]);
+    } else if (strcmp(name, "bottomtour") == 0) {
+        gDevAutotestSteps = kDevAutotestBottomTourSteps;
+        gDevAutotestStepCount = sizeof(kDevAutotestBottomTourSteps) / sizeof(kDevAutotestBottomTourSteps[0]);
+#ifndef __ANDROID__
+        devAutotestBottomTest();
+#endif
+    } else if (strcmp(name, "navbar") == 0) {
+        gDevAutotestSteps = kDevAutotestNavBarSteps;
+        gDevAutotestStepCount = sizeof(kDevAutotestNavBarSteps) / sizeof(kDevAutotestNavBarSteps[0]);
+#ifndef __ANDROID__
+        devAutotestBottomTest();
+#endif
+    } else if (strcmp(name, "combatviews") == 0) {
+        gDevAutotestSteps = kDevAutotestCombatViewsSteps;
+        gDevAutotestStepCount = sizeof(kDevAutotestCombatViewsSteps) / sizeof(kDevAutotestCombatViewsSteps[0]);
+#ifndef __ANDROID__
+        devAutotestBottomTest();
+#endif
+    } else if (strcmp(name, "fullmap") == 0) {
+        gDevAutotestSteps = kDevAutotestFullMapSteps;
+        gDevAutotestStepCount = sizeof(kDevAutotestFullMapSteps) / sizeof(kDevAutotestFullMapSteps[0]);
+#ifndef __ANDROID__
+        devAutotestBottomTest();
+#endif
     } else if (strcmp(name, "dualscreen") == 0) {
         gDevAutotestSteps = kDevAutotestDualScreenSteps;
         gDevAutotestStepCount = sizeof(kDevAutotestDualScreenSteps) / sizeof(kDevAutotestDualScreenSteps[0]);
 #ifndef __ANDROID__
-        bottomScreenSetTest(1240, 1080, 2.6f);
+        devAutotestBottomTest();
 #endif
     } else if (strcmp(name, "themeshots") == 0) {
         gDevAutotestSteps = kDevAutotestThemeSteps;
         gDevAutotestStepCount = sizeof(kDevAutotestThemeSteps) / sizeof(kDevAutotestThemeSteps[0]);
 #ifndef __ANDROID__
-        bottomScreenSetTest(1240, 1080, 2.6f);
+        devAutotestBottomTest();
 #endif
     } else if (strcmp(name, "saves-bottom") == 0 || strcmp(name, "suspend-bottom") == 0) {
         bool suspend = strcmp(name, "suspend-bottom") == 0;
         gDevAutotestSteps = suspend ? kDevAutotestSuspendSteps : kDevAutotestSavesBottomSteps;
         gDevAutotestStepCount = suspend ? sizeof(kDevAutotestSuspendSteps) / sizeof(DevAutotestStep) : sizeof(kDevAutotestSavesBottomSteps) / sizeof(DevAutotestStep);
 #ifndef __ANDROID__
-        bottomScreenSetTest(1240, 1080, 2.6f);
+        devAutotestBottomTest();
 #endif
     } else if (strcmp(name, "loot-bottom") == 0) {
         gDevAutotestSteps = kDevAutotestLootSteps;
         gDevAutotestStepCount = sizeof(kDevAutotestLootSteps) / sizeof(kDevAutotestLootSteps[0]);
 #ifndef __ANDROID__
-        bottomScreenSetTest(1240, 1080, 2.6f);
+        devAutotestBottomTest();
 #endif
     } else if (strcmp(name, "talk-bottom") == 0) {
         gDevAutotestSteps = kDevAutotestTalkSteps;
         gDevAutotestStepCount = sizeof(kDevAutotestTalkSteps) / sizeof(kDevAutotestTalkSteps[0]);
 #ifndef __ANDROID__
-        bottomScreenSetTest(1240, 1080, 2.6f);
+        devAutotestBottomTest();
 #endif
     } else if (strcmp(name, "barter-bottom") == 0) {
         gDevAutotestSteps = kDevAutotestBarterSteps;
         gDevAutotestStepCount = sizeof(kDevAutotestBarterSteps) / sizeof(kDevAutotestBarterSteps[0]);
 #ifndef __ANDROID__
-        bottomScreenSetTest(1240, 1080, 2.6f);
+        devAutotestBottomTest();
 #endif
     } else if (strcmp(name, "automap") == 0) {
         gDevAutotestSteps = kDevAutotestAutomapSteps;
@@ -3047,7 +3363,7 @@ void devAutotestSetScenario(const char* name)
         gDevAutotestSteps = kDevAutotestBackdropSteps;
         gDevAutotestStepCount = sizeof(kDevAutotestBackdropSteps) / sizeof(kDevAutotestBackdropSteps[0]);
 #ifndef __ANDROID__
-        bottomScreenSetTest(1240, 1080, 2.6f);
+        devAutotestBottomTest();
 #endif
     } else if (strcmp(name, "titleintro") == 0) {
         gDevAutotestSteps = kDevAutotestTitleIntroSteps;
@@ -3071,13 +3387,13 @@ void devAutotestSetScenario(const char* name)
         gDevAutotestSteps = kDevAutotestGamePickerSteps;
         gDevAutotestStepCount = sizeof(kDevAutotestGamePickerSteps) / sizeof(kDevAutotestGamePickerSteps[0]);
 #ifndef __ANDROID__
-        if (strcmp(name, "gamepickerphone") != 0) bottomScreenSetTest(1240, 1080, 2.6f);
+        if (strcmp(name, "gamepickerphone") != 0) devAutotestBottomTest();
 #endif
     } else if (strcmp(name, "gamepickerintro") == 0) {
         gDevAutotestSteps = kDevAutotestGamePickerIntroSteps;
         gDevAutotestStepCount = sizeof(kDevAutotestGamePickerIntroSteps) / sizeof(kDevAutotestGamePickerIntroSteps[0]);
 #ifndef __ANDROID__
-        bottomScreenSetTest(1240, 1080, 2.6f);
+        devAutotestBottomTest();
 #endif
     } else if (strcmp(name, "modsui") == 0) {
         gDevAutotestSteps = kDevAutotestModsUiSteps;
@@ -3154,7 +3470,7 @@ void devAutotestSetScenario(const char* name)
         gDevAutotestSteps = kDevAutotestLootSteps;
         gDevAutotestStepCount = sizeof(kDevAutotestLootSteps) / sizeof(kDevAutotestLootSteps[0]);
 #ifndef __ANDROID__
-        bottomScreenSetTest(1240, 1080, 2.6f);
+        devAutotestBottomTest();
 #endif
     } else if (strcmp(name, "pcbar") == 0) {
         gDevAutotestSteps = kDevAutotestPcBarSteps;
@@ -3175,7 +3491,7 @@ void devAutotestSetScenario(const char* name)
         gDevAutotestSteps = kDevAutotestCombatPanelSteps;
         gDevAutotestStepCount = sizeof(kDevAutotestCombatPanelSteps) / sizeof(kDevAutotestCombatPanelSteps[0]);
 #ifndef __ANDROID__
-        bottomScreenSetTest(1240, 1080, 2.6f);
+        devAutotestBottomTest();
 #endif
     } else if (strcmp(name, "calledtrace") == 0) {
         gDevAutotestSteps = kDevAutotestCalledShotSteps;
@@ -3209,98 +3525,98 @@ void devAutotestSetScenario(const char* name)
         gDevAutotestSteps = kDevAutotestDualTalkSteps;
         gDevAutotestStepCount = sizeof(kDevAutotestDualTalkSteps) / sizeof(kDevAutotestDualTalkSteps[0]);
 #ifndef __ANDROID__
-        bottomScreenSetTest(1240, 1080, 2.6f);
+        devAutotestBottomTest();
 #endif
     } else if (strcmp(name, "mappartyproof") == 0) {
         gDevAutotestSteps = kDevAutotestMapPartySteps;
         gDevAutotestStepCount = sizeof(kDevAutotestMapPartySteps) / sizeof(kDevAutotestMapPartySteps[0]);
 #ifndef __ANDROID__
-        bottomScreenSetTest(1240, 1080, 2.6f);
+        devAutotestBottomTest();
 #endif
     } else if (strcmp(name, "dualpartyproof") == 0) {
         // The equipment, panel and control portion, also useful with bottom_theme=1.
         gDevAutotestSteps = kDevAutotestMapPartySteps + 10;
         gDevAutotestStepCount = sizeof(kDevAutotestMapPartySteps) / sizeof(kDevAutotestMapPartySteps[0]) - 10;
 #ifndef __ANDROID__
-        bottomScreenSetTest(1240, 1080, 2.6f);
+        devAutotestBottomTest();
 #endif
     } else if (strcmp(name, "dualworldmapproof") == 0) {
         gDevAutotestSteps = kDevAutotestWorldmapSteps;
         gDevAutotestStepCount = sizeof(kDevAutotestWorldmapSteps) / sizeof(kDevAutotestWorldmapSteps[0]);
 #ifndef __ANDROID__
-        bottomScreenSetTest(1240, 1080, 2.6f);
+        devAutotestBottomTest();
 #endif
     } else if (strcmp(name, "dualendproof") == 0) {
         gDevAutotestSteps = kDevAutotestDualEndProofSteps;
         gDevAutotestStepCount = sizeof(kDevAutotestDualEndProofSteps) / sizeof(kDevAutotestDualEndProofSteps[0]);
 #ifndef __ANDROID__
-        bottomScreenSetTest(1240, 1080, 2.6f);
+        devAutotestBottomTest();
 #endif
     } else if (strcmp(name, "dualpipboy") == 0) {
         gDevAutotestSteps = kDevAutotestDualPipboySteps;
         gDevAutotestStepCount = sizeof(kDevAutotestDualPipboySteps) / sizeof(kDevAutotestDualPipboySteps[0]);
 #ifndef __ANDROID__
-        bottomScreenSetTest(1240, 1080, 2.6f);
+        devAutotestBottomTest();
 #endif
     } else if (strcmp(name, "dualbarterproof") == 0) {
         gDevAutotestSteps = kDevAutotestDualBarterProofSteps;
         gDevAutotestStepCount = sizeof(kDevAutotestDualBarterProofSteps) / sizeof(kDevAutotestDualBarterProofSteps[0]);
 #ifndef __ANDROID__
-        bottomScreenSetTest(1240, 1080, 2.6f);
+        devAutotestBottomTest();
 #endif
     } else if (strcmp(name, "dualtalkproof") == 0) {
         gDevAutotestSteps = kDevAutotestDualTalkProofSteps;
         gDevAutotestStepCount = sizeof(kDevAutotestDualTalkProofSteps) / sizeof(kDevAutotestDualTalkProofSteps[0]);
 #ifndef __ANDROID__
-        bottomScreenSetTest(1240, 1080, 2.6f);
+        devAutotestBottomTest();
 #endif
     } else if (strcmp(name, "padtalk") == 0) {
         gDevAutotestSteps = kDevAutotestPadTalkSteps;
         gDevAutotestStepCount = sizeof(kDevAutotestPadTalkSteps) / sizeof(kDevAutotestPadTalkSteps[0]);
 #ifndef __ANDROID__
-        bottomScreenSetTest(1240, 1080, 2.6f);
+        devAutotestBottomTest();
 #endif
     } else if (strcmp(name, "padbarter") == 0) {
         gDevAutotestSteps = kDevAutotestPadBarterSteps;
         gDevAutotestStepCount = sizeof(kDevAutotestPadBarterSteps) / sizeof(kDevAutotestPadBarterSteps[0]);
 #ifndef __ANDROID__
-        bottomScreenSetTest(1240, 1080, 2.6f);
+        devAutotestBottomTest();
 #endif
     } else if (strcmp(name, "mouse") == 0) {
         gDevAutotestSteps = kDevAutotestMouseSteps;
         gDevAutotestStepCount = sizeof(kDevAutotestMouseSteps) / sizeof(kDevAutotestMouseSteps[0]);
 #ifndef __ANDROID__
-        bottomScreenSetTest(1240, 1080, 2.6f);
+        devAutotestBottomTest();
 #endif
     } else if (strcmp(name, "padmap") == 0) {
         gDevAutotestSteps = kDevAutotestPadMapSteps;
         gDevAutotestStepCount = sizeof(kDevAutotestPadMapSteps) / sizeof(kDevAutotestPadMapSteps[0]);
 #ifndef __ANDROID__
-        bottomScreenSetTest(1240, 1080, 2.6f);
+        devAutotestBottomTest();
 #endif
     } else if (strcmp(name, "dualmoreproof") == 0) {
         gDevAutotestSteps = kDevAutotestDualMoreProofSteps;
         gDevAutotestStepCount = sizeof(kDevAutotestDualMoreProofSteps) / sizeof(kDevAutotestDualMoreProofSteps[0]);
 #ifndef __ANDROID__
-        bottomScreenSetTest(1240, 1080, 2.6f);
+        devAutotestBottomTest();
 #endif
     } else if (strcmp(name, "dualbarter") == 0) {
         gDevAutotestSteps = kDevAutotestDualBarterSteps;
         gDevAutotestStepCount = sizeof(kDevAutotestDualBarterSteps) / sizeof(kDevAutotestDualBarterSteps[0]);
 #ifndef __ANDROID__
-        bottomScreenSetTest(1240, 1080, 2.6f);
+        devAutotestBottomTest();
 #endif
     } else if (strcmp(name, "barter") == 0) {
         gDevAutotestSteps = kDevAutotestBarterSteps;
         gDevAutotestStepCount = sizeof(kDevAutotestBarterSteps) / sizeof(kDevAutotestBarterSteps[0]);
 #ifndef __ANDROID__
-        bottomScreenSetTest(1240, 1080, 2.6f);
+        devAutotestBottomTest();
 #endif
     } else if (strcmp(name, "talk") == 0) {
         gDevAutotestSteps = kDevAutotestTalkSteps;
         gDevAutotestStepCount = sizeof(kDevAutotestTalkSteps) / sizeof(kDevAutotestTalkSteps[0]);
 #ifndef __ANDROID__
-        bottomScreenSetTest(1240, 1080, 2.6f);
+        devAutotestBottomTest();
 #endif
     } else if (strcmp(name, "ui") == 0) {
         gDevAutotestSteps = kDevAutotestUiSteps;
@@ -3530,6 +3846,11 @@ static void devAutotestLogItems()
     }
     devAutotestLog("  ground:%s\n", ground.empty() ? " none" : ground.c_str());
     devAutotestLog("  global vars %08x\n", devAutotestChecksum(gGameGlobalVars, gGameGlobalVarsLength));
+}
+
+void devAutotestNoteMapWalk()
+{
+    if (gDevAutotestEnabled) ++gDevAutotestMapWalks;
 }
 
 void devAutotestTick()
@@ -3931,7 +4252,35 @@ void devAutotestTick()
             gameSetGlobalVar(static_cast<GameGlobalVar>(static_cast<int>(step->a)), static_cast<int>(step->b));
             break;
         case DEV_AUTOTEST_ACTION_MOVE_NEAR_CRITTER: {
+            // b = 1: make the nearest critter hostile and find a clear shot.
             Object* critter = devAutotestFindNearestCritter();
+            if (step->b != 0) {
+                if (critter != nullptr) {
+                    critterSetWhoHitMe(critter, gDude);
+                }
+                bool placed = false;
+                for (int rotation = 0; rotation < ROTATION_COUNT && critter != nullptr && !placed; rotation++) {
+                    for (int distance = static_cast<int>(step->a); distance >= 2 && !placed; distance--) {
+                        int tile = tileGetTileInDirection(critter->tile, static_cast<Rotation>(rotation), distance);
+                        if (tile == -1 || _obj_blocking_at(gDude, tile, gDude->elevation) != nullptr) {
+                            continue;
+                        }
+                        Rect rect;
+                        objectSetLocation(gDude, tile, gDude->elevation, &rect);
+                        for (const MuiCombatTarget& target : muiCombatTargets()) {
+                            placed = placed || (target.combatant.critter == critter && target.chance >= 0);
+                        }
+                    }
+                }
+                if (placed) {
+                    tileSetCenter(gDude->tile, TILE_SET_CENTER_REFRESH_WINDOW);
+                    devAutotestLog("  dude moved to tile %d, enemy at %d in reach\n", gDude->tile, critter->tile);
+                } else {
+                    devAutotestLog("  no place to attack an enemy from: FAIL\n");
+                    exit(EXIT_FAILURE);
+                }
+                break;
+            }
             if (critter != nullptr) {
                 int tile = tileGetTileInDirection(critter->tile, ROTATION_NE, static_cast<int>(step->a));
                 Rect rect;
@@ -4070,9 +4419,238 @@ void devAutotestTick()
         case DEV_AUTOTEST_ACTION_CHECK_WIDGET: {
             float x;
             float y;
-            bool present = muiGetWidgetCenter(step->widget, &x, &y);
+            bool present = muiGetWidgetCenter(devAutotestWidgetId(step->widget).c_str(), &x, &y);
             bool ok = present == (step->a != 0);
             devAutotestLog("  widget %s %s: %s\n", step->widget, present ? "present" : "absent", ok ? "PASS" : "FAIL");
+            if (!ok) {
+                exit(EXIT_FAILURE);
+            }
+            break;
+        }
+        case DEV_AUTOTEST_ACTION_NAV_SETTING:
+            settings.touch.screen_nav = static_cast<int>(step->a);
+            break;
+        case DEV_AUTOTEST_ACTION_DUAL_SCREEN:
+            settings.touch.dual_screen = step->a != 0;
+            break;
+        case DEV_AUTOTEST_ACTION_CHECK_NAV_BAR: {
+            // a = 5: the five buttons of <widget> are one row at the bottom
+            // edge of the bottom screen; a = 0: one column (the rail).
+            static const char* const kNames[] = { "back", "inventory", "character", "pipboy", "map" };
+            bool bar = step->a != 0;
+            bool ok = true;
+            MuiRect first;
+            for (int index = 0; index < 5 && ok; index++) {
+                std::string id = std::string(step->widget) + "." + kNames[index];
+                MuiRect rect;
+                bool onBottom;
+                float width;
+                float height;
+                float dp;
+                if (!muiGetWidgetRect(id.c_str(), &rect, &onBottom, &width, &height, &dp)) {
+                    devAutotestLog("  nav %s: absent\n", id.c_str());
+                    ok = false;
+                    break;
+                }
+                devAutotestLog("  nav %s: (%.0f, %.0f) %.0fx%.0f on %s\n", id.c_str(), rect.x, rect.y, rect.w, rect.h, onBottom ? "bottom" : "top");
+                if (index == 0) {
+                    first = rect;
+                }
+                if (onBottom != (step->b != 0)) {
+                    ok = false;
+                    break;
+                }
+                if (bar) {
+                    ok = onBottom && rect.y == first.y && height - rect.bottom() <= 12.0f * dp && rect.w >= 60.0f * dp;
+                } else {
+                    ok = rect.x == first.x && (index == 0 || rect.y > first.y);
+                }
+            }
+            devAutotestLog("  nav %s %s: %s\n", bar ? "bar" : "rail", step->widget, ok ? "ok" : "FAIL");
+            if (!ok) {
+                exit(EXIT_FAILURE);
+            }
+            break;
+        }
+        case DEV_AUTOTEST_ACTION_COMBAT_VIEW_SETTING:
+            settings.touch.combat_view = static_cast<int>(step->a);
+            // b = 1: without traits (Fast Shot has no aimed shots).
+            if (step->b != 0) {
+                Trait first;
+                Trait second;
+                traitsGetSelected(&first, &second);
+                devAutotestLog("  traits %d %d cleared\n", static_cast<int>(first), static_cast<int>(second));
+                traitsSetSelected(static_cast<Trait>(-1), static_cast<Trait>(-1));
+            }
+            break;
+        case DEV_AUTOTEST_ACTION_COMBAT_VIEW_FIXTURE: {
+            static int roundBefore;
+            static int apBefore;
+            switch (static_cast<int>(step->a)) {
+            case 0:
+                if (!interfaceSetCurrentItemAction(INTERFACE_ITEM_ACTION_SECONDARY) || muiCombatCanAim()
+                    || !interfaceSetCurrentItemAction(INTERFACE_ITEM_ACTION_PRIMARY) || !muiCombatCanAim()
+                    || !devAutotestArrangeCombatTargets(7)) {
+                    devAutotestLog("  selected SMG action or target fixture: FAIL\n");
+                    exit(EXIT_FAILURE);
+                }
+                break;
+            case 1:
+                muiCloseActionList();
+                break;
+            case 2:
+                if (!isInCombat() || !(gCombatState & COMBAT_STATE_PLAYER_TURN) || _combat_whose_turn() != gDude) exit(EXIT_FAILURE);
+                roundBefore = _combatNumTurns;
+                break;
+            case 4: {
+                auto targets = muiCombatTargets();
+                bool enabled = muiCombatAimMode() && !targets.empty() && targets.front().active;
+                devAutotestLog("  Aim %d, nearest target eligible %d: %s\n", muiCombatAimMode(),
+                    !targets.empty() && targets.front().active, enabled ? "ok" : "FAIL");
+                if (!enabled) exit(EXIT_FAILURE);
+                break;
+            }
+            case 5: {
+                float x;
+                float y;
+                const std::string id = devAutotestWidgetId(step->widget);
+                if (!muiGetWidgetCenter(id.c_str(), &x, &y, &gDevAutotestBottomTouch)) {
+                    devAutotestLog("  combat marker missing: FAIL\n");
+                    exit(EXIT_FAILURE);
+                }
+                apBefore = gDude->data.critter.combat.ap;
+                // Both fingers are up before the next UI frame.
+                devAutotestPushFinger(SDL_FINGERDOWN, 11, x, y);
+                devAutotestPushFinger(SDL_FINGERDOWN, 12, x + 0.06f, y);
+                devAutotestPushFinger(SDL_FINGERUP, 12, x + 0.06f, y);
+                devAutotestPushFinger(SDL_FINGERUP, 11, x, y);
+                break;
+            }
+            case 6:
+                if (muiIsActionListOpen("hud.targets") || gDude->data.critter.combat.ap != apBefore) {
+                    devAutotestLog("  second finger triggered a combat tap: FAIL\n");
+                    exit(EXIT_FAILURE);
+                }
+                break;
+            case 7:
+                if (!devAutotestArrangeCombatTargets(2)) {
+                    devAutotestLog("  Classic combat target fixture: FAIL\n");
+                    exit(EXIT_FAILURE);
+                }
+                break;
+            case 3: {
+                bool advanced = !isInCombat() || !(gCombatState & COMBAT_STATE_PLAYER_TURN)
+                    || _combat_whose_turn() != gDude || _combatNumTurns > roundBefore;
+                devAutotestLog("  End Turn advanced from round %d: %s\n", roundBefore, advanced ? "ok" : "FAIL");
+                if (!advanced) exit(EXIT_FAILURE);
+                break;
+            }
+            }
+            break;
+        }
+        case DEV_AUTOTEST_ACTION_CHECK_COMBAT_VIEW: {
+            // a = 1: the list (`combat.list.enemy.0`) and a = 2: the map (a
+            // marker `combat.target.0` at least 40 dp wide) are on the
+            // bottom screen over one row of buttons at its bottom edge,
+            // the other view's widgets absent; dude's action points are
+            // noted. a = 3: fewer of them than noted (an attack was made)
+            // or the fight is over.
+            static int notedActionPoints = 0;
+            bool ok = true;
+            if (step->a == 3) {
+                ok = !isInCombat() || gDude->data.critter.combat.ap < notedActionPoints;
+                devAutotestLog("  combat view: ap %d, noted %d: %s\n", gDude->data.critter.combat.ap, notedActionPoints, ok ? "ok" : "FAIL");
+            } else {
+                static const HudElementId kRow[] = { HudElementId::SwapHands, HudElementId::Aim, HudElementId::Inventory, HudElementId::CombatView, HudElementId::More, HudElementId::EndTurn, HudElementId::EndCombat };
+                MuiRect previous;
+                MuiRect rect;
+                bool onBottom = false;
+                float width = 0.0f;
+                float height = 0.0f;
+                float dp = 1.0f;
+                for (int index = 0; index < 7 && ok; index++) {
+                    std::string id = "hud." + std::to_string(static_cast<int>(kRow[index]));
+                    ok = muiGetWidgetRect(id.c_str(), &rect, &onBottom, &width, &height, &dp)
+                        && onBottom && height - rect.bottom() <= 12.0f * dp && rect.w >= 36.0f * dp - 0.5f
+                        && (index == 0 || (rect.y == previous.y && rect.x >= previous.right()));
+                    devAutotestLog("  combat view %s: (%.0f, %.0f) %.0fx%.0f %s\n", id.c_str(), rect.x, rect.y, rect.w, rect.h, ok ? "ok" : "FAIL");
+                    previous = rect;
+                }
+                const std::string shown = devAutotestWidgetId(step->a == 2 ? "combat.target.0" : "combat.list.enemy.0");
+                const std::string hidden = devAutotestWidgetId(step->a == 2 ? "combat.list.enemy.0" : "combat.target.0");
+                MuiRect part;
+                if (ok) {
+                    ok = muiGetWidgetRect(shown.c_str(), &part, &onBottom, &width, &height, &dp) && onBottom
+                        && part.bottom() <= previous.y && (step->a != 2 || part.w >= 40.0f * dp - 0.5f)
+                        && !muiGetWidgetRect(hidden.c_str(), &rect, &onBottom, &width, &height, &dp);
+                    devAutotestLog("  combat view %s: (%.0f, %.0f) %.0fx%.0f, no %s: %s\n", shown.c_str(), part.x, part.y, part.w, part.h, hidden.c_str(), ok ? "ok" : "FAIL");
+                }
+                notedActionPoints = gDude->data.critter.combat.ap;
+            }
+            if (!ok) {
+                exit(EXIT_FAILURE);
+            }
+            break;
+        }
+        case DEV_AUTOTEST_ACTION_DASHBOARD_SETTING:
+            settings.touch.dashboard_layout = static_cast<int>(step->a);
+            break;
+        case DEV_AUTOTEST_ACTION_CHECK_FULL_MAP: {
+            static unsigned int walkBaseline;
+            if (step->a == 3) {
+                settings.touch.map_tap_move = true;
+                walkBaseline = gDevAutotestMapWalks;
+                break;
+            }
+            if (step->a == 4) {
+                bool ok = gDevAutotestMapWalks == walkBaseline;
+                devAutotestLog("  foreground controls dispatched no map walks: %s\n", ok ? "ok" : "FAIL");
+                if (!ok) exit(EXIT_FAILURE);
+                break;
+            }
+            // a = 1: swap hands, the weapon, the three screens and More are
+            // one row at the bottom edge of the bottom screen, apart, and
+            // the live map is everything above it but its frame and the HP
+            // bar (76 dp; b = 1: and the quick slots' strip); a = 0: no More
+            // button.
+            static const HudElementId kRow[] = { HudElementId::SwapHands, HudElementId::Weapon, HudElementId::Inventory, HudElementId::Character, HudElementId::Pipboy, HudElementId::More };
+            bool ok = true;
+            MuiRect previous;
+            MuiRect rect;
+            bool onBottom = false;
+            float width = 0.0f;
+            float height = 0.0f;
+            float dp = 1.0f;
+            if (step->a == 2) {
+                // The widget is on the bottom screen.
+                ok = muiGetWidgetRect(step->widget, &rect, &onBottom, &width, &height, &dp) && onBottom;
+                devAutotestLog("  full map %s on the bottom screen: %s\n", step->widget, ok ? "ok" : "FAIL");
+            } else if (step->a == 0) {
+                std::string id = "hud." + std::to_string(static_cast<int>(HudElementId::More));
+                ok = !muiGetWidgetRect(id.c_str(), &rect, &onBottom, &width, &height, &dp);
+                devAutotestLog("  full map off: %s\n", ok ? "ok" : "FAIL");
+            } else {
+                for (int index = 0; index < 6 && ok; index++) {
+                    std::string id = "hud." + std::to_string(static_cast<int>(kRow[index]));
+                    if (!muiGetWidgetRect(id.c_str(), &rect, &onBottom, &width, &height, &dp)) {
+                        devAutotestLog("  full map %s: absent\n", id.c_str());
+                        ok = false;
+                        break;
+                    }
+                    devAutotestLog("  full map %s: (%.0f, %.0f) %.0fx%.0f on %s %.0fx%.0f@%.2f\n", id.c_str(), rect.x, rect.y, rect.w, rect.h, onBottom ? "bottom" : "top", width, height, dp);
+                    ok = onBottom && height - rect.bottom() <= 12.0f * dp && rect.w >= 36.0f * dp - 0.5f
+                        && (index == 0 || (rect.y == previous.y && rect.x >= previous.right()));
+                    previous = rect;
+                }
+                MuiRect map;
+                if (ok && muiGetWidgetRect("hud.livemap", &map, &onBottom, &width, &height, &dp)) {
+                    devAutotestLog("  full map hud.livemap: (%.0f, %.0f) %.0fx%.0f of %.0fx%.0f\n", map.x, map.y, map.w, map.h, width, height);
+                    ok = onBottom && map.bottom() <= previous.y && map.h >= previous.y - (step->b != 0 ? 140.0f : 76.0f) * dp && map.w >= width - 52.0f * dp;
+                } else {
+                    ok = false;
+                }
+                devAutotestLog("  full map: %s\n", ok ? "ok" : "FAIL");
+            }
             if (!ok) {
                 exit(EXIT_FAILURE);
             }
@@ -4081,7 +4659,7 @@ void devAutotestTick()
         case DEV_AUTOTEST_ACTION_MUI_DRAG_BY: {
             float x;
             float y;
-            if (step->widget != nullptr && muiGetWidgetCenter(step->widget, &x, &y, &gDevAutotestBottomTouch)) {
+            if (step->widget != nullptr && muiGetWidgetCenter(devAutotestWidgetId(step->widget).c_str(), &x, &y, &gDevAutotestBottomTouch)) {
                 float width = static_cast<float>(screenGetWidth());
                 float height = static_cast<float>(screenGetHeight());
                 devAutotestLog("  mui drag %s by (%.2f, %.2f)\n", step->widget, step->a, step->b);
@@ -5103,7 +5681,7 @@ void devAutotestTick()
         case DEV_AUTOTEST_ACTION_MUI_TAP: {
             float x;
             float y;
-            if (step->widget != nullptr && muiGetWidgetCenter(step->widget, &x, &y, &gDevAutotestBottomTouch)) {
+            if (step->widget != nullptr && muiGetWidgetCenter(devAutotestWidgetId(step->widget).c_str(), &x, &y, &gDevAutotestBottomTouch)) {
                 x *= screenGetWidth();
                 y *= screenGetHeight();
                 x += step->b * screenGetWidth();
@@ -5137,7 +5715,7 @@ void devAutotestTick()
             float targetX;
             float targetY;
             if (step->widget != nullptr && step->target != nullptr
-                && muiGetWidgetCenter(step->widget, &x, &y, &gDevAutotestBottomTouch) && muiGetWidgetCenter(step->target, &targetX, &targetY)) {
+                && muiGetWidgetCenter(devAutotestWidgetId(step->widget).c_str(), &x, &y, &gDevAutotestBottomTouch) && muiGetWidgetCenter(devAutotestWidgetId(step->target).c_str(), &targetX, &targetY)) {
                 float width = static_cast<float>(screenGetWidth());
                 float height = static_cast<float>(screenGetHeight());
                 devAutotestLog("  mui drag %s -> %s\n", step->widget, step->target);

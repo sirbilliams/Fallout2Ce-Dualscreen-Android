@@ -5,20 +5,22 @@ Two new settings, each with the current look kept as the default.
 
 ## Settings
 
-`[touch]` in `settings.h` / `settings.cc` (next to `dual_screen`), ints clamped 0..2:
+`[touch]` in `settings.h` / `settings.cc` (next to `dual_screen`), ints clamped 0..3:
 
-| Key | 0 (default) | 1 | 2 |
-|---|---|---|---|
-| `dashboard_layout` | Classic (today) | Map first | Two columns |
-| `screen_nav` | Rail (today, 52 dp) | Slim rail (40 dp) | Top bar |
+| Key | 0 (default) | 1 | 2 | 3 |
+|---|---|---|---|---|
+| `dashboard_layout` | Classic (today) | Map first | Two columns | Full map |
+| `screen_nav` | Rail (today, 52 dp) | Slim rail (40 dp) | Top bar | Bottom bar |
 
 Settings screen (`mui_preferences.cc`), section Display, right after the "Dual screen" toggle:
 two `RowKind::Choice` rows with `optionsFromCe = true`, wired through `Values` like
 `mapFilter` (get / set / defaults from `TouchSettings()` / apply). Texts in
 `files/ce.dat/text/english/game/ce.msg` (fallbacks in code too):
 
-- 920 "Bottom screen layout", 921 "Classic", 922 "Map first", 923 "Two columns"
-- 924 "Screen navigation", 925 "Rail", 926 "Slim rail", 927 "Top bar"
+- 920 "Bottom screen layout", 921 "Classic", 922 "Map first", 923 "Two columns", 939 "Full map"
+  (`dashboard_layout` is clamped 0..3)
+- 924 "Screen navigation", 925 "Rail", 926 "Slim rail", 927 "Top bar", 938 "Bottom bar"
+  (`screen_nav` is clamped 0..3)
 
 Both only change the bottom screen (`ui.surface == MuiSurface::Bottom`). Phones and the top
 screen keep today's layouts.
@@ -50,6 +52,18 @@ table stays as is.
 - Live map rect: left = tools right, right = weapon group left, top = top row bottom,
   bottom = combat group top when shown, else safe bottom.
 
+**Full map** (`dashboard_layout` 3, text 939): the live map over the whole surface but one
+row of buttons along the bottom edge (48 dp, 10 dp from the edges): swap hands, the weapon
+(it takes the room the others leave), attack modes (a list; only with two or more), quick
+slots (opens the hotbar's strip between the map and the row; only with the hotbar on),
+inventory, character, Pip-Boy, More (a list: skills, sneak, highlight, party orders, party,
+messages, touchpad, quick save, quick load, menu). HP is a bar across the map's top edge, the
+indicators share the caption's line. The MAP / PARTY tabs show only while the party is open.
+Combat without the combat panel puts its buttons in a 110 dp column right of the map. The
+geometry is `muiFullMapLayout` (`mui_screen_layouts.h`), tested in
+`tests/mui_screen_layouts_test.cc`; it is not a `HudLayout` table because the weapon's width
+depends on the surface's.
+
 Live map rect computation in `touch_hud.cc` (the `ui.surface == MuiSurface::Bottom` block):
 a switch on the layout, classic keeps today's code. In the new layouts, the live map doesn't
 draw its own HP bar (Status shows HP); classic keeps it.
@@ -57,6 +71,25 @@ draw its own HP bar (Status shows HP); classic keeps it.
 The log / notification area right of the log button must still fit: in map first it goes
 between the bottom left group and the weapon group if there's at least 120 dp, otherwise
 above the bottom strip, left aligned, over the map (as notifications are today).
+
+## Combat views (`mui_combat_panel.cc`, `touch_hud.cc`)
+
+`[touch] combat_view` (Settings, Combat, "Combat view", texts 966..969; clamped 0..2): 0
+Classic, the combat panel as it is; 1 List; 2 Map. Views 1 and 2 take the whole bottom screen
+(`muiCombatViewLayout`, `mui_screen_layouts.h`): the action points' cells with the action's
+cost and dude's HP bar; the weapon's name and ammo with the attack mode chips; the enemies;
+one row of icon buttons: swap hands, aim, quick slots (hotbar on), inventory, the view switch
+(text 970; 1 <-> 2, saved), More (as the Full map's, with character, Pip-Boy and map instead of
+the party), end turn, end combat.
+
+- **List**: the enemies in sight, nearest first, up to six rows in view (32..62 dp,
+  `muiCombatRowHeight`): name, state, distance, chance. A tap is the classic row's attack.
+- **Map**: the live map held on the fight (zoomed to hold dude and the enemies once per
+  fight), each enemy a marker with its chance and a 40 dp touch target (`combat.target.<n>`).
+  A tap on a marker is the same attack; markers under one finger (`muiTargetsAt`) open a
+  chooser (`hud.targets`); a tap on the map itself does nothing.
+- **Aim** (both): while on, a tap on an enemy opens the called shot's body (the classic
+  panel's) in place of the list or the map. Disabled without an aimed action.
 
 ## Screen navigation (`mui_game_dialog.cc`)
 
@@ -69,8 +102,13 @@ above the bottom strip, left aligned, over the map (as notifications are today).
 
 `muiGameScreenTabs` and `muiDialogTabs` lay their square buttons out along the longer side of
 the rect they get: a column when it's taller than wide (as now), a row when it's wider.
-In a row, back sits at the left and the game screens follow it; button size = rect height.
-Badges (inventory AP cost, Pip-Boy unavailable) work the same in both.
+
+**Bottom bar** (`screen_nav` 3, text 938): `tabs` spans the bottom of the safe rect with
+46 dp rows. `content` fills the space above them with a 10 dp gap. Back and the four screens
+share the width equally, with Back first. Gaps shrink from 6 dp to 4 dp as space runs out.
+Buttons wrap when the row can no longer fit them at 36 dp wide. A bar with fewer buttons
+uses the same widths where space allows. `muiNavLayout` and `muiNavButtons` calculate the
+geometry for all four placements in `mui_layout.h`. See `tests/mui_layout_test.cc`.
 
 Screens that place things relative to the rail (character `buildTabs`, anything using
 `tabs.x` for its own layout) must use `content` instead, so nothing overlaps in any mode.

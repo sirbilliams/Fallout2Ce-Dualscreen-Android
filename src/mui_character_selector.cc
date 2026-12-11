@@ -286,7 +286,7 @@ namespace {
 
         MuiRect content;
         MuiRect rail;
-        muiDialogLayout(ui, &content, &rail);
+        muiDialogLayout(ui, &content, &rail, 1);
         if (muiGameScreenTabs(ui, rail, "selector", MuiGameScreenTab::None, false) == MuiGameScreenTab::Back) {
             back();
         }

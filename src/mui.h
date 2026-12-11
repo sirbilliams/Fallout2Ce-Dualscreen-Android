@@ -174,9 +174,11 @@ public:
     // Generic touchable area: returns true when tapped (finger up inside after
     // going down inside, not moved away), `pressed` - finger is down on it now,
     // `longPressed` - set once when the finger is held still long enough (the
-    // tap is not reported then).
-    bool touchable(const std::string& id, const MuiRect& rect, bool* pressed = nullptr, bool* longPressed = nullptr);
+    // tap is not reported then). [fromSnapshot] picks the rect drawn before
+    // touch-down and cancels on a drag or second finger.
+    bool touchable(const std::string& id, const MuiRect& rect, bool* pressed = nullptr, bool* longPressed = nullptr, bool fromSnapshot = false);
 
+    void drawButton(const MuiRect& rect, const std::u32string& label, bool pressed, MuiButtonStyle style = MuiButtonStyle::Normal);
     bool button(const std::string& id, const MuiRect& rect, const std::u32string& label, MuiButtonStyle style = MuiButtonStyle::Normal);
 
     // Tap outside of [rect] (e.g. to close a popup).
@@ -209,7 +211,7 @@ public:
 
     // Registers [rect] of widget [id] drawn without `touchable` (automated
     // tests find widgets by id).
-    void mark(const std::string& id, const MuiRect& rect);
+    void mark(const std::string& id, const MuiRect& rect, bool focusable = false);
 
     // Finger position (output pixels) and state, for custom widgets.
     float pointerX() const;
@@ -221,7 +223,8 @@ public:
     // Content under [rect] (maps): one finger drags it, two fingers pinch
     // it (zoom around them). Returns true while touched. [tapped] - the finger
     // went up where it went down, no pinch (at `pointerX` / `pointerY`).
-    bool panZoom(const std::string& id, const MuiRect& rect, MuiPanZoom* view, bool* tapped = nullptr);
+    // [started] is set when the map first takes the touch.
+    bool panZoom(const std::string& id, const MuiRect& rect, MuiPanZoom* view, bool* tapped = nullptr, bool* started = nullptr);
 
     // Text typed since the last call (text input started with
     // `beginTextInput`), taken by the screen reading it.
@@ -526,6 +529,10 @@ int muiShowDialogBox(const char* title, const char** body, int bodyLength, const
 // Automated tests: center of widget [id] of the last frame in normalized
 // screen coordinates.
 bool muiGetWidgetCenter(const char* id, float* x, float* y, bool* onBottom = nullptr);
+
+// Automated tests: widget [id]'s rectangle of the last frame, in pixels of
+// the surface it is on, with that surface's size and pixels per dp.
+bool muiGetWidgetRect(const char* id, MuiRect* rect, bool* onBottom, float* surfaceWidth, float* surfaceHeight, float* pixelsPerDp);
 
 } // namespace fallout
 

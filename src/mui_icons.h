@@ -91,6 +91,15 @@ enum class MuiIcon {
     // The bottom screen's touchpad: a pad with a cursor arrow.
     Touchpad,
 
+    // The Full map dashboard: the quick slots (three in a row) and the
+    // attack modes (one of several: chevrons up and down).
+    QuickSlots,
+    Modes,
+    // Two people: the party's panel.
+    Party,
+    // Rows with a mark each: a list.
+    List,
+
     Count,
 };
 

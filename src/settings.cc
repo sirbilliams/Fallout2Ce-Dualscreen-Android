@@ -411,8 +411,8 @@ void initSettingsRegistry(bool isMapper)
     SETTING(tactical_view);
     SETTING(dual_screen);
     SETTING(map_tap_move);
-    SETTING_P(dashboard_layout, clamp(0, 2));
-    SETTING_P(screen_nav, clamp(0, 2));
+    SETTING_P(dashboard_layout, clamp(0, 3));
+    SETTING_P(screen_nav, clamp(0, 3));
     SETTING_P(dialogue_layout, clamp(0, 2));
     SETTING_P(dialogue_option_size, clamp(0, 1));
     SETTING_P(barter_layout, clamp(0, 1));
@@ -436,6 +436,7 @@ void initSettingsRegistry(bool isMapper)
     SETTING(colour_blind_safe);
     SETTING(top_scanlines);
     SETTING(combat_panel);
+    SETTING_P(combat_view, clamp(0, 2));
     SETTING(hotbar);
     SETTING(hotbar_slots);
 #undef SECT

@@ -1,5 +1,7 @@
 #include "combat.h"
 
+#include "mui_combat_panel.h"
+
 #include <limits.h>
 #include <stdio.h>
 #include <string.h>
@@ -2057,6 +2059,7 @@ int combatInit()
 // 0x420DA0
 void combatReset()
 {
+    muiCombatResetTargets();
     int max_action_points;
 
     _combat_turn_running = 0;
@@ -2130,6 +2133,7 @@ static void combatClearWhoHitMeOutsideCombatList(Object** combatList, int combat
 // 0x420E4C
 int combatLoad(File* stream)
 {
+    muiCombatResetTargets();
     if (fileReadUInt32(stream, reinterpret_cast<unsigned int*>(&gCombatState)) == -1) return -1;
 
     if (!isInCombat()) {
@@ -2807,6 +2811,7 @@ void _combat_update_critter_outline_for_los(Object* critter, bool enableOutline)
 // 0x421EFC
 static void _combat_over()
 {
+    muiCombatResetTargets();
     // CE: Forget combat target selection of touch controls.
     touchControlsReset();
 
@@ -6093,6 +6098,20 @@ void combatForEachCritter(void (*callback)(Object* critter))
             callback(critter);
         }
     }
+}
+
+bool combatHasCritter(const Object* critter)
+{
+    if (!isInCombat()) {
+        return false;
+    }
+
+    for (int index = 0; index < _list_total; index++) {
+        if (_combat_list[index] == critter) {
+            return true;
+        }
+    }
+    return false;
 }
 
 void _combat_outline_on()

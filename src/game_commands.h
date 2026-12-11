@@ -3,6 +3,8 @@
 
 namespace fallout {
 
+struct Object;
+
 // CE: Commands of the game's interface: what the interface bar's buttons and
 // the game's hotkeys do. The touch HUD and the mobile screens post them
 // instead of pressing keys; the game's hotkeys (`gameHandleKey`) execute the
@@ -35,16 +37,21 @@ enum class GameCommandType {
     Hud,
     // Combat panel and hotbar of the bottom screen (mui_combat_panel.cc).
     Panel,
+    PanelAttack,
+    PanelAimedAttack,
 };
 
 struct GameCommand {
     GameCommandType type = GameCommandType::None;
     int value = 0;
+    Object* target = nullptr;
+    int targetId = -1;
 };
 
 // Adds a command for the game loop. The same command already waiting isn't
 // added again (two taps before the loop took the first).
 void gameCommandPost(GameCommandType type, int value = 0);
+void gameCommandPost(const GameCommand& command);
 
 // The oldest pending command, `false` when none.
 bool gameCommandTake(GameCommand* command);

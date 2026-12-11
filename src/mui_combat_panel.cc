@@ -1,11 +1,13 @@
 #include "mui_combat_panel.h"
 
 #include <algorithm>
+#include <cstdint>
 #include <cstdio>
 #include <string>
 #include <vector>
 
 #include "actions.h"
+#include "animation.h"
 #include "combat.h"
 #include "combat_defs.h"
 #include "critter.h"
@@ -18,15 +20,18 @@
 #include "mui_draw.h"
 #include "mui_dual.h"
 #include "mui_gameskin.h"
+#include "mui_screen_layouts.h"
 #include "mui_screens.h"
 #include "mui_skin.h"
 #include "object.h"
+#include "party_member.h"
 #include "perk.h"
 #include "proto.h"
 #include "proto_instance.h"
 #include "settings.h"
 #include "sfall_script_hooks.h"
 #include "stat.h"
+#include "tile.h"
 
 namespace fallout {
 
@@ -53,18 +58,6 @@ namespace {
     {
         return muiDecodeGameText(muiText(id, fallback));
     }
-
-    // MARK: Commands
-
-    enum PanelOp {
-        kOpAttack = 1,
-        kOpAimedAttack = 2,
-        kOpQuickUse = 3,
-    };
-
-    Object* gCommandTarget = nullptr;
-    HitLocation gCommandLocation = HIT_LOCATION_TORSO;
-    int gCommandSlot = -1;
 
     // MARK: Quick-use slots
 
@@ -276,10 +269,87 @@ namespace {
         return interfaceGetCurrentHitMode(mode, aiming) != -1 && *mode != HIT_MODE_INVALID;
     }
 
+    InterfaceItemAction selectedAimedAction()
+    {
+        switch (interfaceGetCurrentItemAction()) {
+        case INTERFACE_ITEM_ACTION_PRIMARY:
+        case INTERFACE_ITEM_ACTION_PRIMARY_AIMING:
+            return INTERFACE_ITEM_ACTION_PRIMARY_AIMING;
+        case INTERFACE_ITEM_ACTION_SECONDARY:
+        case INTERFACE_ITEM_ACTION_SECONDARY_AIMING:
+            return INTERFACE_ITEM_ACTION_SECONDARY_AIMING;
+        default:
+            return INTERFACE_ITEM_ACTION_DEFAULT;
+        }
+    }
+
+    Object* sightBlockerAt(Object* source, int tile, int elevation)
+    {
+        return hexGridTileIsValid(tile) ? _obj_sight_blocking_at(source, tile, elevation) : nullptr;
+    }
+
+    bool isHostile(Object* critter, const std::vector<Object*>& party)
+    {
+        if (std::find(party.begin(), party.end(), critter) != party.end()) {
+            return false;
+        }
+
+        // Combat includes onlookers on other teams. Use the active opponents.
+        Object* attacker = critter->data.critter.combat.whoHitMe;
+        Object* target = aiInfoGetLastTarget(critter);
+        if (attacker == gDude || target == gDude) {
+            return true;
+        }
+        for (Object* member : party) {
+            if (member != nullptr && (member == attacker || member == target)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    bool enemyInSight(Object* critter, const std::vector<Object*>& party)
+    {
+        if (critter == gDude || critter->elevation != gDude->elevation
+            || !hexGridTileIsValid(critter->tile)
+            || (critter->flags & OBJECT_HIDDEN) != OBJECT_NONE
+            || critterIsDead(critter) || !isHostile(critter, party)) {
+            return false;
+        }
+
+        // The trace can end before checking the destination hex.
+        if (sightBlockerAt(gDude, critter->tile, critter->elevation) != nullptr) {
+            return false;
+        }
+        Object* blocker = nullptr;
+        _make_straight_path_func(gDude, gDude->tile, critter->tile, nullptr, &blocker, 0, sightBlockerAt);
+        return blocker == nullptr;
+    }
+
+    Object* resolveVisibleEnemy(MuiCombatant combatant)
+    {
+        if (combatant.critter == nullptr || gDude == nullptr || !isInCombat()
+            || !hexGridTileIsValid(gDude->tile) || !combatHasCritter(combatant.critter)) {
+            return nullptr;
+        }
+
+        for (Object* object = objectFindFirstAtElevation(gDude->elevation); object != nullptr; object = objectFindNextAtElevation()) {
+            if (object == combatant.critter && object->id == combatant.id && ProtoId(object).objectType() == OBJ_TYPE_CRITTER) {
+                return enemyInSight(object, get_all_party_members_objects(true)) ? object : nullptr;
+            }
+        }
+        return nullptr;
+    }
+
+    MuiCombatant combatantOf(Object* critter)
+    {
+        return { critter, critter->id };
+    }
+
     std::vector<Enemy> enemies()
     {
         std::vector<Enemy> result;
-        if (gDude == nullptr) {
+        if (gDude == nullptr || !isInCombat() || !hexGridTileIsValid(gDude->tile)) {
             return result;
         }
 
@@ -290,19 +360,11 @@ namespace {
         bool aiming = false;
         bool haveMode = currentHitMode(&mode, &aiming);
 
-        // The weapon has an aimed action.
-        InterfaceItemAction actions[INTERFACE_ITEM_ACTION_COUNT];
-        int actionCount = interfaceGetAvailableItemActions(actions, INTERFACE_ITEM_ACTION_COUNT);
-        bool canAim = false;
-        for (int index = 0; index < actionCount; index++) {
-            canAim = canAim || actions[index] == INTERFACE_ITEM_ACTION_PRIMARY_AIMING || actions[index] == INTERFACE_ITEM_ACTION_SECONDARY_AIMING;
-        }
+        bool canAim = muiCombatCanAim();
+        auto party = get_all_party_members_objects(true);
 
         for (Object* critter : gFound) {
-            if (critter == gDude || critter->data.critter.combat.team == gDude->data.critter.combat.team) {
-                continue;
-            }
-            if (critterIsDead(critter) || !_can_see(gDude, critter)) {
+            if (!enemyInSight(critter, party)) {
                 continue;
             }
 
@@ -337,15 +399,22 @@ namespace {
         return chance >= 60 ? kGreen : (chance >= 30 ? kYellow : kRed);
     }
 
+    MuiRect listHitRect(const MuiRect& row, const MuiRect& list)
+    {
+        float top = std::max(row.y, list.y);
+        return { row.x, top, row.w, std::max(std::min(row.bottom(), list.bottom()) - top, 0.0f) };
+    }
+
     // MARK: Drawing
 
-    void drawButton(MuiContext& ui, const std::string& id, const MuiRect& rect, const std::u32string& label, bool enabled, bool primary, bool* tapped)
+    void drawButton(MuiContext& ui, const std::string& id, const MuiRect& rect, const std::u32string& label, bool enabled, bool primary, bool* tapped, const MuiRect* tapRect = nullptr)
     {
         const MuiTheme& theme = muiTheme();
         bool pressed = false;
-        bool hit = enabled ? ui.touchable(id, rect, &pressed) : false;
+        const MuiRect& hitRect = tapRect != nullptr ? *tapRect : rect;
+        bool hit = enabled && ui.touchable(id, hitRect, &pressed, nullptr, tapRect != nullptr);
         if (!enabled) {
-            ui.mark(id, rect);
+            ui.mark(id, hitRect);
         }
         themedButton(ui, rect, pressed, primary && enabled);
         float size = muiFitTextSize(label, rect.w - ui.dp(12.0f), ui.dp(18.0f), ui.dp(11.0f));
@@ -404,8 +473,8 @@ namespace {
 
     // MARK: Panel state
 
-    int gAimEnemy = -1;
-    Object* gAimCritter = nullptr;
+    MuiCombatant gAimCritter;
+    int gActiveCombatView = -1;
 
     std::u32string weaponLine(MuiContext& ui, int* cost)
     {
@@ -432,6 +501,102 @@ namespace {
 
 } // namespace
 
+namespace {
+
+    // Aim mode of the combat views.
+    bool gAimMode = false;
+
+    bool myTurnNow()
+    {
+        return muiCombatPanelActive() && dudeTurn() && (gCombatState & COMBAT_STATE_PLAYER_TURN) != 0;
+    }
+
+    // The aimed enemy is still one in sight.
+    void validateAim(const std::vector<Enemy>& found)
+    {
+        if (gAimCritter.critter == nullptr) {
+            return;
+        }
+        for (const Enemy& enemy : found) {
+            if (combatantOf(enemy.critter) == gAimCritter) {
+                return;
+            }
+        }
+        gAimCritter = {};
+    }
+
+    // Aimed shot: the game's called-shot body for `gAimCritter` over
+    // [list].
+    void buildAimBody(MuiContext& ui, const MuiRect& list, bool myTurn)
+    {
+        const MuiTheme& theme = muiTheme();
+        float gap = ui.dp(6.0f);
+        Object* critter = gAimCritter.critter;
+        HitMode mode = HIT_MODE_INVALID;
+        bool aiming = false;
+        if (!currentHitMode(&mode, &aiming) || !muiCombatCanAim()) {
+            gAimCritter = {};
+            return;
+        }
+
+        float headerHeight = ui.dp(40.0f);
+        MuiRect back = { list.x, list.y, ui.dp(96.0f), headerHeight };
+        bool tapped = false;
+        drawButton(ui, "combat.aim.back", back, text(kTextBack, "BACK"), true, false, &tapped);
+        if (tapped) {
+            gAimCritter = {};
+            return;
+        }
+
+        int aimedCost = weaponGetActionPointCost(gDude, mode, true);
+        std::u32string title = muiDecodeGameText(objectGetName(critter));
+        char costText[48];
+        snprintf(costText, sizeof(costText), "  %d AP", aimedCost);
+        title += U" - " + text(kTextAimedShot, "AIMED SHOT") + muiDecodeUtf8(costText);
+        MuiRect titleRect = { back.right() + ui.dp(10.0f), list.y, list.w - back.w - ui.dp(10.0f), headerHeight };
+        muiDrawTextAligned(title, titleRect, muiFitTextSize(title, titleRect.w, ui.dp(18.0f), ui.dp(11.0f)), theme.accent, MuiAlign::Start, MuiAlign::Center);
+
+        CalledShotTarget targets[kCalledShotTargetCount];
+        calledShotGetTargets(critter, mode, targets);
+        bool canShoot = myTurn && _combat_check_bad_shot(gDude, critter, mode, true) == COMBAT_BAD_SHOT_OK;
+
+        MuiRect body = { list.x, back.bottom() + gap, list.w, list.bottom() - back.bottom() - gap };
+        float columnWidth = (body.w - gap) / 2.0f;
+        float rowHeight = std::min((body.h - gap * 3.0f) / 4.0f, ui.dp(60.0f));
+        for (int row = 0; row < 4; row++) {
+            for (int column = 0; column < 2; column++) {
+                int part = row + column * 4;
+                const CalledShotTarget& target = targets[part];
+                MuiRect rowRect = { body.x + column * (columnWidth + gap), body.y + row * (rowHeight + gap), columnWidth, rowHeight };
+                std::string id = muiCombatTargetWidgetId("combat.part." + std::to_string(part), gAimCritter);
+                bool pressed = false;
+                bool hit = canShoot && target.chance >= 0 && ui.touchable(id, rowRect, &pressed, nullptr, true);
+                if (!(canShoot && target.chance >= 0)) {
+                    ui.mark(id, rowRect);
+                }
+                themedButton(ui, rowRect, pressed, false);
+
+                std::string chanceText = target.chance >= 0 ? std::to_string(target.chance) + "%" : "--";
+                std::u32string chance = muiDecodeUtf8(chanceText.c_str());
+                float chanceSize = ui.dp(22.0f);
+                float chanceWidth = muiTextWidth(U"100%", chanceSize) + ui.dp(8.0f);
+                MuiRect chanceRect = { rowRect.right() - chanceWidth - ui.dp(8.0f), rowRect.y, chanceWidth, rowRect.h };
+                muiDrawTextAligned(chance, chanceRect, chanceSize, canShoot ? chanceColor(target.chance) : theme.textDim, MuiAlign::End, MuiAlign::Center);
+                std::u32string name = muiDecodeGameText(target.name);
+                MuiRect nameRect = { rowRect.x + ui.dp(10.0f), rowRect.y, chanceRect.x - rowRect.x - ui.dp(12.0f), rowRect.h };
+                muiDrawTextAligned(name, nameRect, muiFitTextSize(name, nameRect.w, ui.dp(17.0f), ui.dp(10.0f)), canShoot ? (pressed ? theme.accent : theme.text) : theme.textDim, MuiAlign::Start, MuiAlign::Center);
+
+                if (hit) {
+                    gameCommandPost({ GameCommandType::PanelAimedAttack, target.location, critter, gAimCritter.id });
+                    gAimCritter = {};
+                    return;
+                }
+            }
+        }
+    }
+
+} // namespace
+
 bool muiCombatPanelEnabled()
 {
     return settings.touch.combat_panel;
@@ -449,6 +614,7 @@ bool muiCombatPanelActive()
 
 void muiCombatPanelBuild(MuiContext& ui, const MuiRect& rect, MuiRect* modes)
 {
+    muiCombatView();
     const MuiTheme& theme = muiTheme();
     themedPanel(ui, rect, true);
     MuiRect inner = rect.inset(ui.dp(12.0f));
@@ -478,7 +644,7 @@ void muiCombatPanelBuild(MuiContext& ui, const MuiRect& rect, MuiRect* modes)
     MuiRect buttons = { inner.x, inner.bottom() - buttonHeight, inner.w, buttonHeight };
     MuiRect hotbar = { inner.x, buttons.y - gap - muiQuickUseHeight(ui), inner.w, muiQuickUseHeight(ui) };
     // The aimed shot's body takes the hotbar's room.
-    if (muiQuickUseEnabled() && gAimCritter == nullptr) {
+    if (muiQuickUseEnabled() && gAimCritter.critter == nullptr) {
         muiQuickUseBuild(ui, hotbar);
     } else {
         hotbar = { inner.x, buttons.y, inner.w, 0.0f };
@@ -501,81 +667,10 @@ void muiCombatPanelBuild(MuiContext& ui, const MuiRect& rect, MuiRect* modes)
 
     std::vector<Enemy> found = enemies();
 
-    // Aimed shot: the game's called-shot body for one enemy.
-    if (gAimCritter != nullptr) {
-        int index = -1;
-        for (size_t i = 0; i < found.size(); i++) {
-            if (found[i].critter == gAimCritter) {
-                index = static_cast<int>(i);
-            }
-        }
-        if (index == -1) {
-            gAimCritter = nullptr;
-        }
-    }
+    validateAim(found);
 
-    if (gAimCritter != nullptr) {
-        Object* critter = gAimCritter;
-        HitMode mode = HIT_MODE_INVALID;
-        bool aiming = false;
-        currentHitMode(&mode, &aiming);
-
-        float headerHeight = ui.dp(40.0f);
-        MuiRect back = { list.x, list.y, ui.dp(96.0f), headerHeight };
-        bool tapped = false;
-        drawButton(ui, "combat.aim.back", back, text(kTextBack, "BACK"), true, false, &tapped);
-        if (tapped) {
-            gAimCritter = nullptr;
-            return;
-        }
-
-        int aimedCost = weaponGetActionPointCost(gDude, mode, true);
-        std::u32string title = muiDecodeGameText(objectGetName(critter));
-        char costText[48];
-        snprintf(costText, sizeof(costText), "  %d AP", aimedCost);
-        title += U" - " + text(kTextAimedShot, "AIMED SHOT") + muiDecodeUtf8(costText);
-        MuiRect titleRect = { back.right() + ui.dp(10.0f), list.y, list.w - back.w - ui.dp(10.0f), headerHeight };
-        muiDrawTextAligned(title, titleRect, muiFitTextSize(title, titleRect.w, ui.dp(18.0f), ui.dp(11.0f)), theme.accent, MuiAlign::Start, MuiAlign::Center);
-
-        CalledShotTarget targets[kCalledShotTargetCount];
-        calledShotGetTargets(critter, mode, targets);
-        bool canShoot = myTurn && _combat_check_bad_shot(gDude, critter, mode, true) == COMBAT_BAD_SHOT_OK;
-
-        MuiRect body = { list.x, back.bottom() + gap, list.w, list.bottom() - back.bottom() - gap };
-        float columnWidth = (body.w - gap) / 2.0f;
-        float rowHeight = std::min((body.h - gap * 3.0f) / 4.0f, ui.dp(60.0f));
-        for (int row = 0; row < 4; row++) {
-            for (int column = 0; column < 2; column++) {
-                int part = row + column * 4;
-                const CalledShotTarget& target = targets[part];
-                MuiRect rowRect = { body.x + column * (columnWidth + gap), body.y + row * (rowHeight + gap), columnWidth, rowHeight };
-                std::string id = "combat.part." + std::to_string(part);
-                bool pressed = false;
-                bool hit = canShoot && target.chance >= 0 ? ui.touchable(id, rowRect, &pressed) : false;
-                if (!(canShoot && target.chance >= 0)) {
-                    ui.mark(id, rowRect);
-                }
-                themedButton(ui, rowRect, pressed, false);
-
-                std::string chanceText = target.chance >= 0 ? std::to_string(target.chance) + "%" : "--";
-                std::u32string chance = muiDecodeUtf8(chanceText.c_str());
-                float chanceSize = ui.dp(22.0f);
-                float chanceWidth = muiTextWidth(U"100%", chanceSize) + ui.dp(8.0f);
-                MuiRect chanceRect = { rowRect.right() - chanceWidth - ui.dp(8.0f), rowRect.y, chanceWidth, rowRect.h };
-                muiDrawTextAligned(chance, chanceRect, chanceSize, canShoot ? chanceColor(target.chance) : theme.textDim, MuiAlign::End, MuiAlign::Center);
-                std::u32string name = muiDecodeGameText(target.name);
-                MuiRect nameRect = { rowRect.x + ui.dp(10.0f), rowRect.y, chanceRect.x - rowRect.x - ui.dp(12.0f), rowRect.h };
-                muiDrawTextAligned(name, nameRect, muiFitTextSize(name, nameRect.w, ui.dp(17.0f), ui.dp(10.0f)), canShoot ? (pressed ? theme.accent : theme.text) : theme.textDim, MuiAlign::Start, MuiAlign::Center);
-
-                if (hit) {
-                    gCommandTarget = critter;
-                    gCommandLocation = target.location;
-                    gAimCritter = nullptr;
-                    gameCommandPost(GameCommandType::Panel, kOpAimedAttack);
-                    return;
-                }
-            }
-        }
+    if (gAimCritter.critter != nullptr) {
+        buildAimBody(ui, list, myTurn);
         return;
     }
 
@@ -593,12 +688,12 @@ void muiCombatPanelBuild(MuiContext& ui, const MuiRect& rect, MuiRect* modes)
         rowHeight = std::max(ui.dp(44.0f), std::min(rowHeight, (list.h - rowGap) / 2.0f));
     }
     float contentHeight = found.size() * (rowHeight + rowGap);
-    float offset = ui.scroll("combat.list", list, contentHeight);
+    float offset = ui.scroll("combat", list, contentHeight);
     muiPushClip(list);
     for (size_t index = 0; index < found.size(); index++) {
         const Enemy& enemy = found[index];
         MuiRect row = { list.x, list.y - offset + index * (rowHeight + rowGap), list.w, rowHeight };
-        if (row.bottom() < list.y || row.y > list.bottom()) {
+        if (row.bottom() <= list.y || row.y >= list.bottom()) {
             continue;
         }
 
@@ -607,11 +702,13 @@ void muiCombatPanelBuild(MuiContext& ui, const MuiRect& rect, MuiRect* modes)
         MuiRect attackRect = { row.x, row.y, aimRect.x - row.x - ui.dp(4.0f), row.h };
 
         bool canAttack = myTurn && enemy.chance >= 0;
-        std::string id = "combat.enemy." + std::to_string(index);
+        MuiCombatant combatant = combatantOf(enemy.critter);
+        std::string id = muiCombatTargetWidgetId("combat.enemy", combatant);
         bool pressed = false;
-        bool hit = canAttack ? ui.touchable(id, attackRect, &pressed) : false;
+        MuiRect attackHit = listHitRect(attackRect, list);
+        bool hit = canAttack && ui.touchable(id, attackHit, &pressed, nullptr, true);
         if (!canAttack) {
-            ui.mark(id, attackRect);
+            ui.mark(id, attackHit);
         }
         themedButton(ui, attackRect, pressed, false);
 
@@ -638,13 +735,210 @@ void muiCombatPanelBuild(MuiContext& ui, const MuiRect& rect, MuiRect* modes)
 
         bool aim = false;
         bool aimEnabled = myTurn && enemy.aimable;
-        drawButton(ui, "combat.aim." + std::to_string(index), aimRect, text(kTextAim, "AIM"), aimEnabled, true, &aim);
+        MuiRect aimHit = listHitRect(aimRect, list);
+        drawButton(ui, muiCombatTargetWidgetId("combat.aim", combatant), aimRect, text(kTextAim, "AIM"), aimEnabled, true, &aim, &aimHit);
 
-        if (hit && !ui.isScrolling("combat.list")) {
-            gCommandTarget = enemy.critter;
-            gameCommandPost(GameCommandType::Panel, kOpAttack);
+        if (hit) {
+            gameCommandPost({ GameCommandType::PanelAttack, 0, combatant.critter, combatant.id });
         } else if (aim) {
-            gAimCritter = enemy.critter;
+            gAimCritter = combatant;
+        }
+    }
+    muiPopClip();
+}
+
+int muiCombatView()
+{
+    int view = muiCombatPanelActive() ? settings.touch.combat_view : -1;
+    if (view != gActiveCombatView) {
+        if (view <= 0 || gActiveCombatView <= 0) {
+            muiCombatResetTargets();
+        }
+        gActiveCombatView = view;
+    }
+    return std::max(view, 0);
+}
+
+void muiCombatResetTargets()
+{
+    if (muiIsActionListOpen("hud.targets")) {
+        muiCloseActionList();
+    }
+    gAimMode = false;
+    gAimCritter = {};
+}
+
+bool muiCombatCanAim()
+{
+    InterfaceItemAction aimed = selectedAimedAction();
+    if (aimed == INTERFACE_ITEM_ACTION_DEFAULT) return false;
+    InterfaceItemAction actions[INTERFACE_ITEM_ACTION_COUNT];
+    int count = interfaceGetAvailableItemActions(actions, INTERFACE_ITEM_ACTION_COUNT);
+    for (int index = 0; index < count; index++) {
+        if (actions[index] == aimed) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool muiCombatAimMode()
+{
+    return gAimMode;
+}
+
+void muiCombatSetAimMode(bool on)
+{
+    gAimMode = on;
+    if (!on) {
+        gAimCritter = {};
+    }
+}
+
+MuiCombatant muiCombatAimTarget()
+{
+    return gAimCritter;
+}
+
+void muiCombatHeaderBuild(MuiContext& ui, const MuiRect& points, const MuiRect& health, const MuiRect& weapon)
+{
+    const MuiTheme& theme = muiTheme();
+    // Another weapon in hand, one that can't be aimed.
+    if (gAimMode && !muiCombatCanAim()) {
+        muiCombatSetAimMode(false);
+    }
+
+    int cost;
+    std::u32string name = weaponLine(ui, &cost);
+    HitMode mode;
+    bool aiming;
+    if (gAimMode && currentHitMode(&mode, &aiming)) {
+        cost = weaponGetActionPointCost(gDude, mode, true);
+    }
+    drawActionPoints(ui, points, cost);
+    muiDualHitPointsBar(ui, health);
+
+    float size = muiFitTextSize(name, weapon.w, ui.dp(16.0f), ui.dp(11.0f));
+    muiDrawTextAligned(muiShortenText(name, weapon.w, size), weapon, size, theme.text, MuiAlign::Start, MuiAlign::Center);
+}
+
+std::string muiCombatTargetWidgetId(const std::string& prefix, MuiCombatant combatant)
+{
+    return prefix + "." + std::to_string(combatant.id) + "." + std::to_string(reinterpret_cast<std::uintptr_t>(combatant.critter));
+}
+
+std::vector<MuiCombatTarget> muiCombatTargets()
+{
+    std::vector<MuiCombatTarget> result;
+    bool myTurn = myTurnNow();
+    std::vector<Enemy> found = enemies();
+    validateAim(found);
+    for (Enemy& enemy : found) {
+        MuiCombatTarget target;
+        target.combatant = combatantOf(enemy.critter);
+        target.chance = enemy.chance;
+        target.active = myTurn && (gAimMode ? enemy.aimable : enemy.chance >= 0);
+        target.color = myTurn ? chanceColor(enemy.chance) : muiTheme().textDim;
+        target.name = std::move(enemy.name);
+        result.push_back(std::move(target));
+    }
+    return result;
+}
+
+void muiCombatTapTarget(MuiCombatant combatant)
+{
+    if (!myTurnNow()) {
+        return;
+    }
+
+    if (!gAimMode) {
+        gameCommandPost({ GameCommandType::PanelAttack, 0, combatant.critter, combatant.id });
+        return;
+    }
+
+    Object* critter = resolveVisibleEnemy(combatant);
+    HitMode mode;
+    bool aiming;
+    if (critter != nullptr && muiCombatCanAim() && currentHitMode(&mode, &aiming)
+        && _combat_check_bad_shot(gDude, critter, mode, true) == COMBAT_BAD_SHOT_OK) {
+        gAimCritter = combatant;
+    }
+}
+
+void muiCombatListBuild(MuiContext& ui, const MuiRect& area)
+{
+    const MuiTheme& theme = muiTheme();
+    themedWell(ui, area);
+    MuiRect list = area.inset(ui.dp(6.0f));
+    bool myTurn = myTurnNow();
+
+    std::vector<Enemy> found = enemies();
+    validateAim(found);
+    if (gAimCritter.critter != nullptr) {
+        buildAimBody(ui, list, myTurn);
+        return;
+    }
+
+    if (found.empty()) {
+        std::u32string none = myTurn ? text(kTextNoEnemies, "NO ENEMIES IN SIGHT") : text(kTextEnemyTurn, "ENEMY TURN");
+        float size = muiFitTextSize(none, list.w, ui.dp(20.0f), ui.dp(11.0f));
+        muiDrawTextAligned(none, area, size, myTurn ? theme.textDim : kRed, MuiAlign::Center, MuiAlign::Center);
+        return;
+    }
+
+    float rowGap = ui.dp(5.0f);
+    float rowHeight = muiCombatRowHeight(list.h, ui.dp(1.0f), static_cast<int>(found.size()));
+    // Tall rows have the state under the name, short ones beside it.
+    bool stacked = rowHeight >= ui.dp(48.0f);
+    float contentHeight = found.size() * (rowHeight + rowGap) - rowGap;
+    float offset = ui.scroll("combat.list", list, contentHeight);
+    muiPushClip(list);
+    for (size_t index = 0; index < found.size(); index++) {
+        const Enemy& enemy = found[index];
+        MuiRect row = { list.x, list.y - offset + index * (rowHeight + rowGap), list.w, rowHeight };
+        if (row.bottom() <= list.y || row.y >= list.bottom()) {
+            continue;
+        }
+
+        bool active = myTurn && (gAimMode ? enemy.aimable : enemy.chance >= 0);
+        MuiCombatant combatant = combatantOf(enemy.critter);
+        std::string id = muiCombatTargetWidgetId("combat.list.enemy", combatant);
+        bool pressed = false;
+        MuiRect hitRect = listHitRect(row, list);
+        bool hit = active && ui.touchable(id, hitRect, &pressed, nullptr, true);
+        if (!active) {
+            ui.mark(id, hitRect);
+        }
+        themedButton(ui, row, pressed, false);
+
+        // From the right: the chance, the distance; the name and the
+        // state have what is left.
+        std::string chanceText = enemy.chance >= 0 ? std::to_string(enemy.chance) + "%" : "--";
+        float chanceSize = std::min(ui.dp(24.0f), rowHeight * 0.55f);
+        float chanceWidth = muiTextWidth(U"100%", chanceSize) + ui.dp(6.0f);
+        MuiRect chanceRect = { row.right() - chanceWidth - ui.dp(8.0f), row.y, chanceWidth, row.h };
+        muiDrawTextAligned(muiDecodeUtf8(chanceText.c_str()), chanceRect, chanceSize, myTurn ? chanceColor(enemy.chance) : theme.textDim, MuiAlign::End, MuiAlign::Center);
+
+        std::u32string distance = muiDecodeUtf8(std::to_string(enemy.distance).c_str()) + U" " + text(kTextHexes, "hex");
+        float distanceSize = ui.dp(14.0f);
+        float distanceWidth = muiTextWidth(distance, distanceSize) + ui.dp(6.0f);
+        MuiRect distanceRect = { chanceRect.x - distanceWidth - ui.dp(4.0f), row.y, distanceWidth, row.h };
+        muiDrawTextAligned(distance, distanceRect, distanceSize, theme.accent, MuiAlign::End, MuiAlign::Center);
+
+        MuiRect words = { row.x + ui.dp(10.0f), row.y + ui.dp(3.0f), distanceRect.x - row.x - ui.dp(16.0f), row.h - ui.dp(6.0f) };
+        MuiRect nameRect = stacked ? MuiRect { words.x, words.y, words.w, words.h * 0.55f } : MuiRect { words.x, words.y, words.w * 0.55f, words.h };
+        MuiRect stateRect = stacked ? MuiRect { words.x, nameRect.bottom(), words.w, words.h * 0.45f } : MuiRect { nameRect.right() + ui.dp(6.0f), words.y, words.w - nameRect.w - ui.dp(6.0f), words.h };
+        float nameSize = muiFitTextSize(enemy.name, nameRect.w, ui.dp(stacked ? 19.0f : 16.0f), ui.dp(11.0f));
+        muiDrawTextAligned(muiShortenText(enemy.name, nameRect.w, nameSize), nameRect, nameSize, active ? (pressed ? theme.accent : theme.text) : theme.textDim, MuiAlign::Start, MuiAlign::Center);
+        float stateSize = muiFitTextSize(enemy.state, stateRect.w, ui.dp(stacked ? 14.0f : 13.0f), ui.dp(10.0f));
+        muiDrawTextAligned(muiShortenText(enemy.state, stateRect.w, stateSize), stateRect, stateSize, theme.textDim, MuiAlign::Start, MuiAlign::Center);
+
+        if (hit) {
+            if (gAimMode) {
+                gAimCritter = combatant;
+            } else {
+                gameCommandPost({ GameCommandType::PanelAttack, 0, combatant.critter, combatant.id });
+            }
         }
     }
     muiPopClip();
@@ -732,8 +1026,7 @@ void muiQuickUseBuild(MuiContext& ui, const MuiRect& rect)
         }
 
         if (tapped) {
-            gCommandSlot = slot;
-            gameCommandPost(GameCommandType::Panel, kOpQuickUse);
+            gameCommandPost(GameCommandType::Panel, slot);
         }
     }
 }
@@ -797,44 +1090,44 @@ int muiQuickUseSlotOf(Object* item)
     return -1;
 }
 
-void muiCombatPanelRun(int value)
+void muiCombatPanelRun(const GameCommand& command)
 {
-    switch (value) {
-    case kOpAttack:
-        if (gCommandTarget != nullptr && !critterIsDead(gCommandTarget)) {
-            _combat_attack_this(gCommandTarget);
+    if (command.type == GameCommandType::Panel) {
+        if (command.value >= 0 && command.value < kQuickUseSlotCount) {
+            useSlot(command.value);
         }
-        break;
-    case kOpAimedAttack: {
-        if (gCommandTarget == nullptr || critterIsDead(gCommandTarget)) {
-            break;
-        }
-
-        // The aimed counterpart of the current action, the attack with the
-        // chosen part.
-        InterfaceItemAction previous = interfaceGetCurrentItemAction();
-        InterfaceItemAction aimed = previous;
-        if (previous == INTERFACE_ITEM_ACTION_PRIMARY) {
-            aimed = INTERFACE_ITEM_ACTION_PRIMARY_AIMING;
-        } else if (previous == INTERFACE_ITEM_ACTION_SECONDARY) {
-            aimed = INTERFACE_ITEM_ACTION_SECONDARY_AIMING;
-        }
-        if (aimed != previous) {
-            interfaceSetCurrentItemAction(aimed);
-        }
-        combatSetPresetHitLocation(gCommandLocation);
-        _combat_attack_this(gCommandTarget);
-        combatSetPresetHitLocation(-1);
-        if (aimed != previous && gDude != nullptr && !critterIsDead(gDude)) {
-            interfaceSetCurrentItemAction(previous);
-        }
-        break;
+        return;
     }
-    case kOpQuickUse:
-        if (gCommandSlot >= 0 && gCommandSlot < kQuickUseSlotCount) {
-            useSlot(gCommandSlot);
-        }
-        break;
+
+    if (!myTurnNow()) {
+        return;
+    }
+
+    Object* critter = resolveVisibleEnemy({ command.target, command.targetId });
+    if (critter == nullptr) {
+        return;
+    }
+
+    if (command.type == GameCommandType::PanelAttack) {
+        _combat_attack_this(critter);
+        return;
+    }
+
+    InterfaceItemAction previous = interfaceGetCurrentItemAction();
+    InterfaceItemAction aimed = selectedAimedAction();
+    HitMode mode;
+    bool aiming;
+    if (!muiCombatCanAim() || !currentHitMode(&mode, &aiming)
+        || _combat_check_bad_shot(gDude, critter, mode, true) != COMBAT_BAD_SHOT_OK
+        || (aimed != previous && !interfaceSetCurrentItemAction(aimed))) {
+        return;
+    }
+
+    combatSetPresetHitLocation(command.value);
+    _combat_attack_this(critter);
+    combatSetPresetHitLocation(-1);
+    if (aimed != previous && gDude != nullptr && !critterIsDead(gDude)) {
+        interfaceSetCurrentItemAction(previous);
     }
 }
 

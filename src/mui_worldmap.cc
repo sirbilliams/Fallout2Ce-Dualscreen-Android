@@ -659,7 +659,7 @@ namespace {
 
         MuiRect content;
         MuiRect rail;
-        muiDialogLayout(ui, &content, &rail);
+        muiDialogLayout(ui, &content, &rail, 1);
         if (muiGameScreenTabs(ui, rail, "townmap", MuiGameScreenTab::None, false) == MuiGameScreenTab::Back) {
             back();
         }

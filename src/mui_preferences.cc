@@ -99,6 +99,7 @@ namespace {
     constexpr int kTextTacticalView = 373;
     constexpr int kTextDashboardLayout = 920;
     constexpr int kTextScreenNav = 924;
+    constexpr int kTextCombatView = 966;
     constexpr int kTextDialogueLayout = 940;
     constexpr int kTextDialogueOptionSize = 944;
     constexpr int kTextBarterLayout = 947;
@@ -220,6 +221,7 @@ namespace {
         bool dualScreen;
         int dashboardLayout;
         int screenNav;
+        int combatView;
         int dialogueLayout;
         int dialogueOptionSize;
         int barterLayout;
@@ -268,6 +270,7 @@ namespace {
         values.dualScreen = settings.touch.dual_screen;
         values.dashboardLayout = settings.touch.dashboard_layout;
         values.screenNav = settings.touch.screen_nav;
+        values.combatView = settings.touch.combat_view;
         values.dialogueLayout = settings.touch.dialogue_layout;
         values.dialogueOptionSize = settings.touch.dialogue_option_size;
         values.barterLayout = settings.touch.barter_layout;
@@ -316,6 +319,7 @@ namespace {
         values.dualScreen = TouchSettings().dual_screen;
         values.dashboardLayout = TouchSettings().dashboard_layout;
         values.screenNav = TouchSettings().screen_nav;
+        values.combatView = TouchSettings().combat_view;
         values.dialogueLayout = TouchSettings().dialogue_layout;
         values.dialogueOptionSize = TouchSettings().dialogue_option_size;
         values.barterLayout = TouchSettings().barter_layout;
@@ -414,6 +418,7 @@ namespace {
         settings.touch.dual_screen = values.dualScreen;
         settings.touch.dashboard_layout = values.dashboardLayout;
         settings.touch.screen_nav = values.screenNav;
+        settings.touch.combat_view = values.combatView;
         settings.touch.dialogue_layout = values.dialogueLayout;
         settings.touch.dialogue_option_size = values.dialogueOptionSize;
         settings.touch.barter_layout = values.barterLayout;
@@ -598,7 +603,7 @@ namespace {
     {
         std::vector<Row> rows;
 
-        auto choice = [&](Section section, int textId, const char* fallback, std::vector<int> options, int PreferenceValues::*field) {
+        auto choice = [&](Section section, int textId, const char* fallback, std::vector<int> options, int PreferenceValues::* field) {
             Row row { section, RowKind::Choice, textId, fallback };
             row.options = options;
             row.get = [field](const Values& values) { return static_cast<float>(values.preferences.*field); };
@@ -607,21 +612,21 @@ namespace {
         };
 
         // Off / on of the game's window (OPTIONS.MSG labels in that order).
-        auto preferenceToggle = [&](Section section, int textId, const char* fallback, int PreferenceValues::*field) {
+        auto preferenceToggle = [&](Section section, int textId, const char* fallback, int PreferenceValues::* field) {
             Row row { section, RowKind::Toggle, textId, fallback };
             row.get = [field](const Values& values) { return static_cast<float>(values.preferences.*field); };
             row.set = [field](Values& values, float value) { values.preferences.*field = value != 0.0f ? 1 : 0; };
             rows.push_back(row);
         };
 
-        auto toggle = [&](Section section, int textId, const char* fallback, Origin origin, bool Values::*field) {
+        auto toggle = [&](Section section, int textId, const char* fallback, Origin origin, bool Values::* field) {
             Row row { section, RowKind::Toggle, textId, fallback, origin };
             row.get = [field](const Values& values) { return values.*field ? 1.0f : 0.0f; };
             row.set = [field](Values& values, float value) { values.*field = value != 0.0f; };
             rows.push_back(row);
         };
 
-        auto volume = [&](int textId, const char* fallback, int PreferenceValues::*field, Sample sample) {
+        auto volume = [&](int textId, const char* fallback, int PreferenceValues::* field, Sample sample) {
             Row row { Section::Sound, RowKind::Slider, textId, fallback };
             row.minValue = 0.0f;
             row.maxValue = static_cast<float>(VOLUME_MAX);
@@ -761,6 +766,16 @@ namespace {
             row.set = [](Values& values, float value) { values.tacticalView = value != 0.0f; };
             rows.push_back(row);
         }
+        {
+            // The bottom screen in combat: the panel, a list of the
+            // enemies, or the map with them on it.
+            Row row { Section::Combat, RowKind::Choice, kTextCombatView, "Combat view", Origin::Port };
+            row.options = { 967, 968, 969 };
+            row.optionsFromCe = true;
+            row.get = [](const Values& values) { return static_cast<float>(values.combatView); };
+            row.set = [](Values& values, float value) { values.combatView = static_cast<int>(value); };
+            rows.push_back(row);
+        }
         preferenceToggle(Section::Combat, kTextCombatLooks, "Combat looks", &PreferenceValues::combatLooks);
         choice(Section::Combat, kTextCombatMessages, "Combat messages", { kMessageVerbose, kMessageBrief }, &PreferenceValues::combatMessages);
         preferenceToggle(Section::Combat, kTextCombatTaunts, "Combat taunts", &PreferenceValues::combatTaunts);
@@ -842,7 +857,7 @@ namespace {
         }
         {
             Row row { Section::Display, RowKind::Choice, kTextDashboardLayout, "Bottom screen layout", Origin::Port };
-            row.options = { 921, 922, 923 };
+            row.options = { 921, 922, 923, 939 };
             row.optionsFromCe = true;
             row.get = [](const Values& values) { return static_cast<float>(values.dashboardLayout); };
             row.set = [](Values& values, float value) { values.dashboardLayout = static_cast<int>(value); };
@@ -850,7 +865,7 @@ namespace {
         }
         {
             Row row { Section::Display, RowKind::Choice, kTextScreenNav, "Screen navigation", Origin::Port };
-            row.options = { 925, 926, 927 };
+            row.options = { 925, 926, 927, 938 };
             row.optionsFromCe = true;
             row.get = [](const Values& values) { return static_cast<float>(values.screenNav); };
             row.set = [](Values& values, float value) { values.screenNav = static_cast<int>(value); };
@@ -1077,8 +1092,9 @@ namespace {
         int id = row.options[index];
         if (row.optionsFromCe) {
             static const char* const kFallbacks[] = { "Pixels", "Smooth", "Sharp" };
-            static const char* const kDashboardFallbacks[] = { "Classic", "Map first", "Two columns" };
-            static const char* const kNavFallbacks[] = { "Rail", "Slim rail", "Top bar" };
+            static const char* const kDashboardFallbacks[] = { "Classic", "Map first", "Two columns", "Full map" };
+            static const char* const kNavFallbacks[] = { "Rail", "Slim rail", "Top bar", "Bottom bar" };
+            static const char* const kCombatViewFallbacks[] = { "Classic", "List", "Map" };
             static const char* const kDialogueFallbacks[] = { "Top", "Split", "Split, mirrored" };
             static const char* const kSizeFallbacks[] = { "Normal", "Large" };
             static const char* const kBarterFallbacks[] = { "Top", "Bottom" };
@@ -1086,6 +1102,7 @@ namespace {
             const char* fallback = row.textId == 1080   ? (index == 0 ? "Balanced (60)" : "Saver (30)")
                 : row.textId == kTextDashboardLayout    ? kDashboardFallbacks[index]
                 : row.textId == kTextScreenNav          ? kNavFallbacks[index]
+                : row.textId == kTextCombatView         ? kCombatViewFallbacks[index]
                 : row.textId == kTextDialogueLayout     ? kDialogueFallbacks[index]
                 : row.textId == kTextDialogueOptionSize ? kSizeFallbacks[index]
                 : row.textId == kTextBarterLayout       ? kBarterFallbacks[index]
@@ -1122,6 +1139,7 @@ namespace {
     {
         settings.touch.dashboard_layout = edited.dashboardLayout;
         settings.touch.screen_nav = edited.screenNav;
+        settings.touch.combat_view = edited.combatView;
         settings.touch.dialogue_layout = edited.dialogueLayout;
         settings.touch.bottom_theme = edited.bottomTheme;
         settings.touch.reduce_motion = edited.reduceMotion;
@@ -1166,7 +1184,7 @@ namespace {
 
         MuiRect content;
         MuiRect rail;
-        muiDialogLayout(ui, &content, &rail);
+        muiDialogLayout(ui, &content, &rail, 1);
 
         if (muiGameScreenTabs(ui, rail, "prefs", MuiGameScreenTab::None, false) == MuiGameScreenTab::Back) {
             back();
@@ -1520,7 +1538,10 @@ namespace {
             muiSkinWell(ui, frame);
             MuiRect thumb = frame.inset(ui.dp(6));
             float nav = ui.dp(edited.screenNav == 1 ? 8 : 16);
-            if (edited.screenNav == 2) {
+            if (edited.screenNav == 3) {
+                muiFillRect({ thumb.x, thumb.bottom() - nav, thumb.w, nav }, theme.panelBorder);
+                thumb.h -= nav + ui.dp(3);
+            } else if (edited.screenNav == 2) {
                 muiFillRect({ thumb.x, thumb.y, thumb.w, nav }, theme.panelBorder);
                 thumb.y += nav + ui.dp(3);
                 thumb.h -= nav + ui.dp(3);
@@ -1528,14 +1549,28 @@ namespace {
                 muiFillRect({ thumb.right() - nav, thumb.y, nav, thumb.h }, theme.panelBorder);
                 thumb.w -= nav + ui.dp(3);
             }
-            float mapPart = edited.dashboardLayout == 1 ? 0.72f : edited.dashboardLayout == 2 ? 0.5f
-                                                                                              : 0.38f;
+            // Full map: one row of buttons under everything.
+            if (edited.dashboardLayout == 3) {
+                float row = ui.dp(7);
+                muiFillRect({ thumb.x, thumb.bottom() - row, thumb.w, row }, theme.panelBorder);
+                thumb.h -= row + ui.dp(3);
+            }
+            float mapPart = edited.dashboardLayout == 3 ? 1.0f : edited.dashboardLayout == 1 ? 0.72f
+                : edited.dashboardLayout == 2                                                ? 0.5f
+                                                                                             : 0.38f;
             MuiRect map = { thumb.x, thumb.y, thumb.w * mapPart, thumb.h };
             if (texture != nullptr && previewValid)
                 muiDrawTexture(texture, muiFitRect(map, float(previewWidth), float(previewHeight)));
             muiStrokeRoundRect(map, 0, ui.dp(1), theme.accent);
             MuiRect info = { map.right() + ui.dp(4), thumb.y, thumb.right() - map.right() - ui.dp(4), thumb.h };
+            if (edited.dashboardLayout == 3) {
+                info = map.inset(ui.dp(3));
+                info.w = std::min(info.w, ui.dp(110));
+                info.h = std::min(info.h, ui.dp(52));
+                muiFillRect(info, theme.panel.withAlpha(220));
+            }
             std::u32string label = edited.dashboardLayout == 1 ? U"MAP FIRST" : edited.dashboardLayout == 2 ? U"TWO COLUMNS"
+                : edited.dashboardLayout == 3                                                               ? U"FULL MAP"
                                                                                                             : U"CLASSIC";
             if (edited.bottomTheme == 2) label = U"PIP-BOY 2000";
             muiDrawText(label, info.x, info.y, muiFitTextSize(label, info.w, ui.dp(10), ui.dp(6)), theme.accent);

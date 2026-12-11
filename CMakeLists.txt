@@ -437,6 +437,11 @@ set(FALLOUT_PLATFORM_SOURCES
     "src/mui_screens.h"
     "src/mui_draw.cc"
     "src/mui_draw.h"
+    "src/mui_layout.cc"
+    "src/mui_layout.h"
+    "src/mui_rect.h"
+    "src/mui_screen_layouts.cc"
+    "src/mui_screen_layouts.h"
     "src/mui_floating_text.cc"
     "src/mui_floating_text.h"
     "src/touch.h"
@@ -989,6 +994,8 @@ if(UNIX AND NOT ANDROID AND NOT IOS AND NOT CMAKE_SYSTEM_NAME MATCHES "Emscripte
     ce_add_test(game_catalog_test "src/game_catalog.cc" "src/save_storage.cc")
     ce_add_test(suspend_gate_test)
     ce_add_test(sound_tempo_test "src/sound_tempo.cc")
+    ce_add_test(mui_layout_test "src/mui_layout.cc")
+    ce_add_test(mui_screen_layouts_test "src/mui_screen_layouts.cc" "src/mui_layout.cc")
     ce_add_test(mod_list_test "src/mod_list.cc" "src/mod_profiles.cc")
     target_include_directories(mod_list_test PRIVATE ${SDL2_INCLUDE_DIRS} ${ZLIB_INCLUDE_DIRS})
     target_link_libraries(mod_list_test ${SDL2_LIBRARIES})

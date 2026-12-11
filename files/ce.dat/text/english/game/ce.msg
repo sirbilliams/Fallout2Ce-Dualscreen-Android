@@ -15,6 +15,8 @@
 {111}{}{END TURN}
 {112}{}{END COMBAT}
 {113}{}{Swap hands}
+{114}{}{Quick slots}
+{115}{}{More}
 {116}{}{Load current session save?}
 {117}{}{OFFER}
 {118}{}{OFFER}
@@ -327,10 +329,19 @@
 {925}{}{Rail}
 {926}{}{Slim rail}
 {927}{}{Top bar}
+{938}{}{Bottom bar}
+{939}{}{Full map}
 {960}{}{Bottom screen theme}
 {961}{}{Fallout}
 {962}{}{Classic}
 {963}{}{Pip-Boy 2000}
+{964}{}{Party}
+{965}{}{Touchpad}
+{966}{}{Combat view}
+{967}{}{Classic}
+{968}{}{List}
+{969}{}{Map}
+{970}{}{Switch view}
 
 // Short derived-stat labels for the bottom screen.
 {928}{}{AC}

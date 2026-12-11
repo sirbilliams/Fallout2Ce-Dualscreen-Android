@@ -78,6 +78,7 @@ void _combat_outline_off();
 bool combatOutlinesFollowTurn();
 // Living critters in the combat (the tactical view outlines them all).
 void combatForEachCritter(void (*callback)(Object* critter));
+bool combatHasCritter(const Object* critter);
 void _combat_highlight_change();
 bool _combat_is_shot_blocked(Object* sourceObj, int from, int to, Object* targetObj, int* numCrittersOnLof);
 int _combat_player_knocked_out_by();
