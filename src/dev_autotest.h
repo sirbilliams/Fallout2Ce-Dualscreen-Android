@@ -15,10 +15,15 @@ void devAutotestInit(const char* outputPath);
 // Selects script: "worldmap" checks world map touch controls, default script
 // checks the map, inventory and combat.
 void devAutotestSetScenario(const char* name);
+
+// `--dev-bottom-test=<width>x<height>@<density>`: the bottom screen the
+// scenarios simulate on a desktop (the AYN Thor's 1240x1080@2.6 without it).
+void devAutotestSetBottomTest(const char* spec);
 bool devAutotestIsEnabled();
 
 // Advances the script, called once per main loop iteration.
 void devAutotestTick();
+void devAutotestNoteMapWalk();
 
 // Advances synthetic touch, called on every presented frame (works inside any
 // modal loop).

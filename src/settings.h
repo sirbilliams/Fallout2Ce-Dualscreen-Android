@@ -354,8 +354,9 @@ struct TouchSettings {
     bool dual_screen = true;
     // Tap live / local maps to walk and the world map to travel.
     bool map_tap_move = true;
-    // Bottom-screen dashboard and screen navigation (0 keeps the classic layout).
+    // Bottom-screen dashboard: 0 classic, 1 map first, 2 two columns, 3 full map.
     int dashboard_layout = 0;
+    // 0 rail, 1 slim rail, 2 top bar, 3 bottom bar (mui_layout.h).
     int screen_nav = 0;
     // Dialogue and barter on the bottom screen (QOL stage 2). Applied only
     // while the bottom screen is in use, a single screen keeps the top layouts.
@@ -397,6 +398,9 @@ struct TouchSettings {
     bool top_scanlines = false;
     // Combat panel on the bottom screen in combat (enemies, aimed shots).
     bool combat_panel = true;
+    // What the combat panel is: 0 the classic panel, 1 a list of the
+    // enemies, 2 the map with them on it (mui_combat_panel.h).
+    int combat_view = 0;
     // Quick-use hotbar (dashboard and combat panel), its slots: item prototype
     // ids separated by commas, -1 - empty.
     bool hotbar = true;

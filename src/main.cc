@@ -336,6 +336,8 @@ static void mainParseCommandLineArguments(int argc, char** argv)
             commandLineDevNewGame = true;
         } else if (strncmp(argv[arg], "--dev-map=", 10) == 0) {
             commandLineDevMap = argv[arg] + 10;
+        } else if (strncmp(argv[arg], "--dev-bottom-test=", 18) == 0) {
+            devAutotestSetBottomTest(argv[arg] + 18);
         } else if (strncmp(argv[arg], "--dev-autotest-scenario=", 24) == 0) {
             devAutotestSetScenario(argv[arg] + 24);
         } else if (strncmp(argv[arg], "--dev-autotest=", 15) == 0) {

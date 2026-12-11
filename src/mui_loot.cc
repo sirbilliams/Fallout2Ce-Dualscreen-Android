@@ -126,7 +126,7 @@ namespace {
 
         MuiRect content;
         MuiRect tabs;
-        muiDialogLayout(ui, &content, &tabs);
+        muiDialogLayout(ui, &content, &tabs, 1);
 
         float tabSize = std::min(tabs.w, tabs.h);
         MuiRect back = { tabs.x, tabs.y, tabSize, tabSize };

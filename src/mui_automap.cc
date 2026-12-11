@@ -2,11 +2,13 @@
 #include "mui_icons.h"
 #include "mui_map_view.h"
 #include "mui_notify.h"
+#include "mui_screen_layouts.h"
 #include "mui_screens.h"
 #include "mui_skin.h"
 
 #include <algorithm>
 #include <string>
+#include <tuple>
 #include <vector>
 
 #include "animation.h"
@@ -119,7 +121,7 @@ namespace {
         MuiRect tabs;
         muiDialogLayout(ui, &content, &tabs);
 
-        MuiGameScreenTab tab = muiGameScreenTabs(ui, tabs, "automap", MuiGameScreenTab::Map, true);
+        MuiGameScreenTab tab = muiGameScreenTabs(ui, tabs, "automap.nav", MuiGameScreenTab::Map, true);
         if (tab == MuiGameScreenTab::Back) {
             back();
         } else if (tab != MuiGameScreenTab::None && muiSwitchGameScreen(ui, tab)) {
@@ -127,47 +129,43 @@ namespace {
         }
 
         // Header: where (the game's names), details and motion sensor at the
-        // right.
-        float headerHeight = ui.dp(32.0f);
-        MuiRect header = { content.x, content.y, content.w, headerHeight };
+        // right. Their places come from the surface's size
+        // (mui_screen_layouts.h): the buttons keep their labels, the names
+        // share the rest and move to a row of their own before they get
+        // unreadable.
         float size = ui.dp(14.0f);
         float padding = ui.dp(9.0f);
 
-        float buttonWidth = ui.dp(170.0f);
-        MuiRect sensor = { header.right() - buttonWidth, header.y, buttonWidth, header.h };
-        MuiRect details = { sensor.x - ui.dp(6.0f) - ui.dp(120.0f), header.y, ui.dp(120.0f), header.h };
-
         Map map = mapGetCurrentMap();
-        float x = header.x;
-        MuiRect names = { header.x, header.y, std::max(details.x - header.x - ui.dp(6.0f), 0.0f), header.h };
-        if (ui.surface == MuiSurface::Bottom) {
-            muiPushClip(names);
-        }
+        std::u32string city;
+        std::u32string name;
         if (mapIsValid(map)) {
-            std::u32string city = muiDecodeGameText(mapGetCityName(map));
-            std::u32string name = muiDecodeGameText(mapGetName(map, gElevation));
-            for (const auto& chip : { std::make_pair(city, theme.accent), std::make_pair(name, theme.textDim) }) {
-                if (chip.first.empty()) {
-                    continue;
-                }
-                float width = muiTextWidth(chip.first, size) + padding * 2.0f;
-                if (ui.surface == MuiSurface::Bottom) {
-                    width = std::max(std::min(width, names.w / 2.0f - ui.dp(3.0f)), 0.0f);
-                }
-                MuiRect rect = { x, header.y, width, header.h };
-                muiFillRoundRect(rect, ui.dp(6.0f), kListBackground);
-                muiStrokeRoundRect(rect, ui.dp(6.0f), ui.dp(1.0f), theme.panelBorder);
-                muiDrawTextAligned(chip.first, rect, muiFitTextSize(chip.first, std::max(width - padding * 2.0f, 0.0f), size, ui.dp(1.0f)), chip.second, MuiAlign::Center, MuiAlign::Center);
-                x += width + ui.dp(6.0f);
-            }
+            city = muiDecodeGameText(mapGetCityName(map));
+            name = muiDecodeGameText(mapGetName(map, gElevation));
         }
+        std::u32string detailsLabel = muiDecodeGameText(muiText(kTextDetails, "Details"));
+        std::u32string sensorLabel = muiDecodeGameText(muiText(kTextMotionSensor, "Motion sensor"));
+        auto chipWidth = [&](const std::u32string& text) { return text.empty() ? 0.0f : muiTextWidth(text, size) + padding * 2.0f; };
+        auto buttonWidth = [&](const std::u32string& text) { return muiTextWidth(text, size) + ui.dp(28.0f); };
+        MuiAutomapLayout layout = muiAutomapLayout(content, ui.dp(1.0f), chipWidth(city), chipWidth(name), buttonWidth(detailsLabel), buttonWidth(sensorLabel));
+        MuiRect details = layout.details;
+        MuiRect sensor = layout.sensor;
 
-        if (ui.surface == MuiSurface::Bottom) {
-            muiPopClip();
+        for (const auto& chip : { std::make_tuple(city, layout.city, theme.accent), std::make_tuple(name, layout.name, theme.textDim) }) {
+            const MuiRect& rect = std::get<1>(chip);
+            if (rect.w <= 0.0f) {
+                continue;
+            }
+            muiFillRoundRect(rect, ui.dp(6.0f), kListBackground);
+            muiStrokeRoundRect(rect, ui.dp(6.0f), ui.dp(1.0f), theme.panelBorder);
+            // Smaller down to 11 dp, then cut short: never too small to read.
+            float room = std::max(rect.w - padding * 2.0f, 0.0f);
+            float textSize = muiFitTextSize(std::get<0>(chip), room, size, ui.dp(11.0f));
+            muiDrawTextAligned(muiShortenText(std::get<0>(chip), room, textSize), rect, textSize, std::get<2>(chip), MuiAlign::Center, MuiAlign::Center);
         }
 
         // High details: scenery too (the game's switch, remembered).
-        if (toggle(ui, "automap.details", details, muiDecodeGameText(muiText(kTextDetails, "Details")), automapGetHighDetails(), true)) {
+        if (toggle(ui, "automap.details", details, detailsLabel, automapGetHighDetails(), true)) {
             _gsound_toggle_butt_press_(-1, 0);
             automapSetHighDetails(!automapGetHighDetails());
             viewDirty = true;
@@ -175,7 +173,7 @@ namespace {
 
         // Motion sensor in the hands: critters for this look (a charge).
         bool scanner = automapIsScannerActive();
-        if (toggle(ui, "automap.sensor", sensor, muiDecodeGameText(muiText(kTextMotionSensor, "Motion sensor")), scanner, !scanner) && !scanner) {
+        if (toggle(ui, "automap.sensor", sensor, sensorLabel, scanner, !scanner) && !scanner) {
             const char* error = automapActivateScanner();
             if (error != nullptr) {
                 soundPlayFile("iisxxxx1");
@@ -186,10 +184,12 @@ namespace {
             }
         }
 
-        MuiRect body = { content.x, header.bottom() + ui.dp(8.0f), content.w, content.bottom() - header.bottom() - ui.dp(8.0f) };
-        ui.panel(body);
+        ui.panel(layout.panel);
 
-        MuiRect controls = { body.x + ui.dp(6), body.y + ui.dp(5), ui.dp(100), ui.dp(32) };
+        // The strip above the map: the level and the time at the left, the
+        // map's own Center and Legend at the right (not over the map).
+        MuiRect strip = layout.controls.inset(ui.dp(2.0f));
+        MuiRect controls = { strip.x, strip.y, std::min(ui.dp(100), strip.w), strip.h };
         if (ui.button("automap.elevation", controls, U"LEVEL " + muiDecodeUtf8(std::to_string(elevation + 1).c_str()))) {
             // Only elevations actually saved by the engine are browsable.
             std::vector<int> available { gElevation };
@@ -201,7 +201,7 @@ namespace {
             elevation = next == available.end() || ++next == available.end() ? available.front() : *next;
             viewDirty = true;
         }
-        muiDrawText(muiDecodeGameText(gameTimeGetTimeString()), controls.right() + ui.dp(10), controls.y + ui.dp(8), ui.dp(12), theme.text);
+        muiDrawText(muiDecodeGameText(gameTimeGetTimeString()), controls.right() + ui.dp(10), controls.centerY() - ui.dp(7), ui.dp(12), theme.text);
         if (viewDirty) {
             viewDirty = false;
             if (elevation == gElevation)
@@ -227,9 +227,8 @@ namespace {
             markers.push_back({ static_cast<float>(view.dudeX), static_cast<float>(view.dudeY), kDude, 5.0f, MuiMapMarkerShape::Arrow });
         }
 
-        MuiRect mapRect = body.inset(ui.dp(4.0f));
-        mapRect.y += ui.dp(40);
-        mapRect.h -= ui.dp(40);
+        MuiRect mapRect = layout.map;
+        mapView.controlStrip = strip;
         mapView.allowWalk = elevation == gElevation;
         mapView.build(ui, "automap.map", mapRect, markers, &labels);
         if (elevation == gElevation && mapView.tappedTile >= 0 && gDude != nullptr && playerCanMoveToExactTile(mapView.tappedTile)) {

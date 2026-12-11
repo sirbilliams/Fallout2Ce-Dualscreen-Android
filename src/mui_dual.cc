@@ -276,7 +276,13 @@ void muiDualHitPointsBar(MuiContext& ui, const MuiRect& rect)
 
     char label[48];
     snprintf(label, sizeof(label), "%sHP %d/%d", settings.touch.colour_blind_safe && fraction <= kLowHitPoints ? "! LOW " : "", critterGetHitPoints(gDude), critterGetStat(gDude, STAT_MAXIMUM_HIT_POINTS));
-    muiDrawTextAligned(muiDecodeUtf8(label), rect, rect.h * 0.62f, muiSkinFallout() ? muiRgb(0xF0FFE0) : muiRgb(0x041006), MuiAlign::Center, MuiAlign::Center);
+    // Game bitmap fonts include descender space below uppercase digits/letters,
+    // so nudge down slightly to visually center the label inside the bar.
+    MuiRect textRect = rect;
+    if (muiSkinPipboy() || muiSkinFallout()) {
+        textRect.y += rect.h * 0.08f;
+    }
+    muiDrawTextAligned(muiDecodeUtf8(label), textRect, rect.h * 0.62f, muiSkinFallout() ? muiRgb(0xF0FFE0) : muiRgb(0x041006), MuiAlign::Center, MuiAlign::Center);
 }
 
 void muiDualDayArc(MuiContext& ui, const MuiRect& rect, int hour)

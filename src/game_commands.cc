@@ -30,17 +30,23 @@ static std::deque<GameCommand> gGameCommands;
 
 void gameCommandPost(GameCommandType type, int value)
 {
-    if (type == GameCommandType::None) {
+    gameCommandPost({ type, value });
+}
+
+void gameCommandPost(const GameCommand& command)
+{
+    if (command.type == GameCommandType::None) {
         return;
     }
 
-    for (const GameCommand& command : gGameCommands) {
-        if (command.type == type && command.value == value) {
+    for (const GameCommand& pending : gGameCommands) {
+        if (pending.type == command.type && pending.value == command.value
+            && pending.target == command.target && pending.targetId == command.targetId) {
             return;
         }
     }
 
-    gGameCommands.push_back({ type, value });
+    gGameCommands.push_back(command);
 }
 
 bool gameCommandTake(GameCommand* command)
@@ -92,6 +98,12 @@ static const char* gameCommandName(GameCommandType type)
         return "end combat";
     case GameCommandType::Hud:
         return "hud";
+    case GameCommandType::Panel:
+        return "quick slot";
+    case GameCommandType::PanelAttack:
+        return "panel attack";
+    case GameCommandType::PanelAimedAttack:
+        return "panel aimed attack";
     }
     return "?";
 }
@@ -203,7 +215,9 @@ void gameCommandExecute(const GameCommand& command, bool isInCombatMode)
         touchHudHandleEvent(command.value);
         break;
     case GameCommandType::Panel:
-        muiCombatPanelRun(command.value);
+    case GameCommandType::PanelAttack:
+    case GameCommandType::PanelAimedAttack:
+        muiCombatPanelRun(command);
         break;
     }
 }

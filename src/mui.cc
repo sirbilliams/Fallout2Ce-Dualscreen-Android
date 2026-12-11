@@ -74,6 +74,7 @@ namespace {
     enum class PointerEventType {
         Down,
         Move,
+        SecondFingerDown,
         Up,
     };
 
@@ -104,6 +105,7 @@ namespace {
         unsigned int downTime = 0;
         // Moved farther than touch slop since down.
         bool moved = false;
+        bool multitouch = false;
     };
 
     std::vector<MuiScreen*> gScreens;
@@ -123,8 +125,6 @@ namespace {
         float lastX = 0.0f;
         float lastY = 0.0f;
         float lastDistance = 0.0f;
-        // A second finger joined during this touch (not a tap).
-        bool pinched = false;
     };
 
     struct DragState {
@@ -161,6 +161,7 @@ namespace {
         // Widget owning the current touch.
         std::string activeId;
         bool activeLongPressed = false;
+        MuiRect activeTapRect;
 
         DragState drag;
 
@@ -169,6 +170,8 @@ namespace {
         std::vector<MuiRect> frameRegions;
         std::unordered_map<std::string, MuiRect> widgets;
         std::unordered_map<std::string, MuiRect> frameWidgets;
+        std::unordered_map<std::string, MuiRect> tapRects;
+        std::unordered_map<std::string, MuiRect> frameTapRects;
 
         std::unordered_map<std::string, ScrollState> scrolls;
 
@@ -220,7 +223,9 @@ namespace {
     {
         while (!gSurface->events.empty() && gSurface->events.front().type == PointerEventType::Down) {
             size_t up = 1;
-            while (up < gSurface->events.size() && gSurface->events[up].type == PointerEventType::Move) {
+            while (up < gSurface->events.size()
+                && gSurface->events[up].type != PointerEventType::Down
+                && gSurface->events[up].type != PointerEventType::Up) {
                 up++;
             }
 
@@ -248,6 +253,11 @@ namespace {
             PointerEvent event = gSurface->events.front();
             gSurface->events.pop_front();
 
+            if (event.type == PointerEventType::SecondFingerDown) {
+                gSurface->pointer.multitouch = true;
+                continue;
+            }
+
             gSurface->pointer.x = event.x;
             gSurface->pointer.y = event.y;
 
@@ -259,18 +269,19 @@ namespace {
                 // When the finger went down (queued ones: before now).
                 gSurface->pointer.downTime = event.time;
                 gSurface->pointer.moved = false;
-                break;
-            }
-
-            if (event.type == PointerEventType::Up) {
-                gSurface->pointer.down = false;
-                gSurface->pointer.released = true;
+                gSurface->pointer.multitouch = false;
                 break;
             }
 
             float slop = kTheme.touchSlop * gSurface->pixelsPerDp;
             if (std::fabs(gSurface->pointer.x - gSurface->pointer.startX) > slop || std::fabs(gSurface->pointer.y - gSurface->pointer.startY) > slop) {
                 gSurface->pointer.moved = true;
+            }
+
+            if (event.type == PointerEventType::Up) {
+                gSurface->pointer.down = false;
+                gSurface->pointer.released = true;
+                break;
             }
         }
     }
@@ -329,6 +340,8 @@ namespace {
     {
         surface.regions.clear();
         surface.widgets.clear();
+        surface.tapRects.clear();
+        surface.activeId.clear();
         surface.events.clear();
         surface.pointer = Pointer();
         surface.fingerCaptured = false;
@@ -432,16 +445,10 @@ void MuiContext::region(const MuiRect& rect)
     gSurface->frameRegions.push_back(rect);
 }
 
-bool MuiContext::touchable(const std::string& id, const MuiRect& rect, bool* pressed, bool* longPressed)
+bool MuiContext::touchable(const std::string& id, const MuiRect& rect, bool* pressed, bool* longPressed, bool fromSnapshot)
 {
     region(rect);
-    gSurface->frameWidgets[id] = rect;
-
-    // Tap-anywhere catchers (".skip") are not for the pad.
-    bool skipId = id.size() > 5 && id.compare(id.size() - 5, 5, ".skip") == 0;
-    if (isInteractive && !skipId && rect.w > 1.0f && rect.h > 1.0f && rect.w * rect.h < screen.w * screen.h * 0.6f) {
-        gSurface->frameFocus.push_back({ id, rect });
-    }
+    mark(id, rect, true);
 
     if (pressed != nullptr) {
         *pressed = false;
@@ -455,21 +462,32 @@ bool MuiContext::touchable(const std::string& id, const MuiRect& rect, bool* pre
         return false;
     }
 
+    const MuiRect* tapRect = &rect;
+    if (fromSnapshot) {
+        gSurface->frameTapRects[id] = rect;
+        auto previous = gSurface->tapRects.find(id);
+        tapRect = previous != gSurface->tapRects.end() ? &previous->second : nullptr;
+    }
+
     // Not a touch begun before the screen showed (waiting in the queue while
     // it faded in, or held since the previous screen).
-    if (gSurface->pointer.pressed && gSurface->activeId.empty() && rect.contains(gSurface->pointer.startX, gSurface->pointer.startY)
+    if (gSurface->pointer.pressed && gSurface->activeId.empty() && tapRect != nullptr
+        && tapRect->contains(gSurface->pointer.startX, gSurface->pointer.startY)
         && !(current != nullptr && static_cast<int>(gSurface->pointer.downTime - current->openTime) < 0)) {
         gSurface->activeId = id;
+        gSurface->activeTapRect = *tapRect;
         gSurface->activeLongPressed = false;
     }
 
-    if (gSurface->activeId != id) {
+    if (gSurface->activeId != id
+        || (fromSnapshot && (gSurface->pointer.moved || gSurface->pointer.multitouch))) {
         return false;
     }
 
     // Finger may wander a bit outside while pressing.
     float slop = dp(kTheme.touchSlop);
-    bool inside = rect.inset(-slop).contains(gSurface->pointer.x, gSurface->pointer.y);
+    const MuiRect& heldRect = fromSnapshot ? gSurface->activeTapRect : rect;
+    bool inside = heldRect.inset(-slop).contains(gSurface->pointer.x, gSurface->pointer.y);
 
     if (pressed != nullptr) {
         *pressed = gSurface->pointer.down && inside;
@@ -495,9 +513,15 @@ void MuiContext::padPrefer(const std::string& id)
     }
 }
 
-void MuiContext::mark(const std::string& id, const MuiRect& rect)
+void MuiContext::mark(const std::string& id, const MuiRect& rect, bool focusable)
 {
     gSurface->frameWidgets[id] = rect;
+
+    // Tap-anywhere catchers (".skip") are not for the pad.
+    bool skipId = id.size() > 5 && id.compare(id.size() - 5, 5, ".skip") == 0;
+    if (focusable && isInteractive && !skipId && rect.w > 1.0f && rect.h > 1.0f && rect.w * rect.h < screen.w * screen.h * 0.6f) {
+        gSurface->frameFocus.push_back({ id, rect });
+    }
 }
 
 bool MuiContext::button(const std::string& id, const MuiRect& rect, const std::u32string& label, MuiButtonStyle style)
@@ -505,6 +529,12 @@ bool MuiContext::button(const std::string& id, const MuiRect& rect, const std::u
     bool pressed;
     bool clicked = touchable(id, rect, &pressed);
 
+    drawButton(rect, label, pressed, style);
+    return clicked;
+}
+
+void MuiContext::drawButton(const MuiRect& rect, const std::u32string& label, bool pressed, MuiButtonStyle style)
+{
     bool primary = style == MuiButtonStyle::Primary;
     MuiColor textColor = primary && !pressed ? kTheme.buttonPrimaryText : kTheme.buttonText;
 
@@ -514,12 +544,10 @@ bool MuiContext::button(const std::string& id, const MuiRect& rect, const std::u
     if (muiSkinFallout()) {
         // The game's lettering: heavy capitals in its button yellow.
         muiGameButtonLabel(*this, rect, label, primary && !pressed ? muiRgb(0xFFF0B8) : muiRgb(0xD8BE4A));
-        return clicked;
+        return;
     }
     float size = muiFitTextSize(label, rect.w - dp(kTheme.padding), dp(kTheme.buttonTextSize), dp(10.0f));
     muiDrawTextAligned(label, rect, size, textColor, MuiAlign::Center, MuiAlign::Center);
-
-    return clicked;
 }
 
 float MuiContext::scroll(const std::string& id, const MuiRect& rect, float contentHeight)
@@ -677,13 +705,17 @@ bool MuiContext::dropped(const MuiRect& rect, int* payload)
     return true;
 }
 
-bool MuiContext::panZoom(const std::string& id, const MuiRect& rect, MuiPanZoom* view, bool* tapped)
+bool MuiContext::panZoom(const std::string& id, const MuiRect& rect, MuiPanZoom* view, bool* tapped, bool* started)
 {
     region(rect);
     gSurface->frameWidgets[id] = rect;
 
     if (tapped != nullptr) {
         *tapped = false;
+    }
+
+    if (started != nullptr) {
+        *started = false;
     }
 
     PanZoomState& state = gSurface->panZooms[id];
@@ -713,6 +745,9 @@ bool MuiContext::panZoom(const std::string& id, const MuiRect& rect, MuiPanZoom*
         state.active = true;
         state.lastX = gSurface->pointer.x;
         state.lastY = gSurface->pointer.y;
+        if (started != nullptr) {
+            *started = true;
+        }
     }
 
     if (gSurface->activeId != id || !state.active) {
@@ -734,7 +769,6 @@ bool MuiContext::panZoom(const std::string& id, const MuiRect& rect, MuiPanZoom*
         }
 
         state.pinching = true;
-        state.pinched = true;
         state.lastX = midX;
         state.lastY = midY;
         state.lastDistance = distance;
@@ -751,7 +785,8 @@ bool MuiContext::panZoom(const std::string& id, const MuiRect& rect, MuiPanZoom*
 
     if (gSurface->pointer.released) {
         state.active = false;
-        if (tapped != nullptr && !state.pinched && !gSurface->pointer.moved) {
+        if (tapped != nullptr && !gSurface->pointer.multitouch && !gSurface->pointer.moved
+            && rect.contains(gSurface->pointer.x, gSurface->pointer.y)) {
             *tapped = true;
         }
     }
@@ -1258,6 +1293,7 @@ static void muiRenderSurface(SDL_Renderer* renderer, MuiSurface surface, int wid
 
     gSurface->frameRegions.clear();
     gSurface->frameWidgets.clear();
+    gSurface->frameTapRects.clear();
     gSurface->frameFocus.clear();
     gSurface->framePadPrefer.clear();
     gSurface->frameScrollAreas.clear();
@@ -1342,6 +1378,7 @@ static void muiRenderSurface(SDL_Renderer* renderer, MuiSurface surface, int wid
 
     gSurface->regions = gSurface->frameRegions;
     gSurface->widgets = gSurface->frameWidgets;
+    gSurface->tapRects.swap(gSurface->frameTapRects);
 
     gSurface = &surfaceOf(MuiSurface::Top);
 }
@@ -1517,7 +1554,13 @@ bool muiHandleFingerEvent(const SDL_Event* event)
             // Second finger: pinch gestures, more are ignored.
             if (!surface.secondFinger.down) {
                 surface.secondFinger = { true, finger.fingerId, x, y };
+                // The second finger can go up before the next frame.
+                surface.events.push_back({ PointerEventType::SecondFingerDown, x, y, fingerTime });
             }
+            return true;
+        }
+
+        if (surface.secondFinger.down) {
             return true;
         }
 
@@ -1632,6 +1675,25 @@ bool muiGetWidgetCenter(const char* id, float* x, float* y, bool* onBottom)
         *onBottom = true;
     }
     return true;
+}
+
+bool muiGetWidgetRect(const char* id, MuiRect* rect, bool* onBottom, float* surfaceWidth, float* surfaceHeight, float* pixelsPerDp)
+{
+    for (MuiSurface which : { MuiSurface::Top, MuiSurface::Bottom }) {
+        const Surface& surface = surfaceOf(which);
+        auto it = surface.widgets.find(id);
+        if (it == surface.widgets.end() || surface.outputWidth <= 0) {
+            continue;
+        }
+
+        *rect = it->second;
+        *onBottom = which == MuiSurface::Bottom;
+        *surfaceWidth = static_cast<float>(surface.outputWidth);
+        *surfaceHeight = static_cast<float>(surface.outputHeight);
+        *pixelsPerDp = surface.pixelsPerDp;
+        return true;
+    }
+    return false;
 }
 
 // Gamepad hooks (mui_pad.h).

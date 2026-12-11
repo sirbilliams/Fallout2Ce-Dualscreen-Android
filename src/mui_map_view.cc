@@ -316,6 +316,8 @@ void MuiMapView::render(MuiContext& ui, float scale)
 void MuiMapView::build(MuiContext& ui, const std::string& id, const MuiRect& rect, const std::vector<MuiMapMarker>& markers, const std::vector<MuiMapLabel>* labels)
 {
     tappedTile = -1;
+    tapStarted = false;
+    tapped = false;
     if (renderedTheme != settings.touch.bottom_theme) {
         renderedTheme = settings.touch.bottom_theme;
         textureValid = false;
@@ -355,9 +357,22 @@ void MuiMapView::build(MuiContext& ui, const std::string& id, const MuiRect& rec
         view.centerY = followY;
     }
 
-    bool tapped = false;
-    bool touched = ui.panZoom(id, rect, &view, &tapped);
-    if (tapped && allowWalk && settings.touch.map_tap_move && (id == "hud.livemap" || id == "automap.map")) {
+    bool strip = controlStrip.w > 0.0f;
+    bool compact = !strip && rect.h < ui.dp(150);
+    float h = strip ? controlStrip.h : ui.dp(compact ? 24 : 30), w = ui.dp(compact ? 66 : 72);
+    float controlsRight = rect.right() - (compact ? reservedRight : 0.0f);
+    MuiRect center = { controlsRight - w - ui.dp(6), compact ? rect.bottom() - h - ui.dp(4) : rect.y + ui.dp(48), w, h };
+    if (strip) {
+        center = { controlStrip.right() - w, controlStrip.y, w, h };
+    }
+    MuiRect legend = { compact || strip ? center.x - w - ui.dp(4) : center.x, compact || strip ? center.y : center.bottom() + ui.dp(4), w, h };
+    bool centerPressed = false;
+    bool legendPressed = false;
+    bool centerTapped = showControls && ui.touchable(id + ".center", center, &centerPressed);
+    bool legendTapped = showControls && ui.touchable(id + ".legend", legend, &legendPressed);
+
+    bool touched = ui.panZoom(id, rect, &view, &tapped, &tapStarted);
+    if (tapped && !inertTaps && allowWalk && settings.touch.map_tap_move && (id == "hud.livemap" || id == "automap.map")) {
         // Pick against the image the finger saw, before follow/clamping changes it.
         const MuiPanZoom& pickView = lastRect.w > 0 ? lastView : view;
         const MuiRect& pickRect = lastRect.w > 0 ? lastRect : rect;
@@ -372,7 +387,7 @@ void MuiMapView::build(MuiContext& ui, const std::string& id, const MuiRect& rec
             }
         }
     }
-    if (tapped && (!allowWalk || !settings.touch.map_tap_move || id == "pipboy.map")) {
+    if (tapped && !inertTaps && (!allowWalk || !settings.touch.map_tap_move || id == "pipboy.map")) {
         const MuiPanZoom& pick = lastRect.w > 0 ? lastView : view;
         view.centerX = pick.centerX + (ui.pointerX() - rect.centerX()) / pick.zoom;
         view.centerY = pick.centerY + (ui.pointerY() - rect.centerY()) / pick.zoom;
@@ -467,19 +482,21 @@ void MuiMapView::build(MuiContext& ui, const std::string& id, const MuiRect& rec
     }
 
     muiPopClip();
-    bool compact = rect.h < ui.dp(150);
-    float h = ui.dp(compact ? 24 : 30), w = ui.dp(compact ? 66 : 72);
-    float right = rect.right() - (compact ? reservedRight : 0.0f);
-    MuiRect center = { right - w - ui.dp(6), compact ? rect.bottom() - h - ui.dp(4) : rect.y + ui.dp(48), w, h };
-    if (ui.button(id + ".center", center, U"CENTER")) {
+    if (!showControls) {
+        overlayButtons = {};
+        showLegend = false;
+        return;
+    }
+    ui.drawButton(center, U"CENTER", centerPressed);
+    if (centerTapped) {
         if (id != "pipboy.map" && gDude != nullptr)
             centerOn(width - 1 - gDude->tile % width + 0.5f, gDude->tile / width + 0.5f);
         else
             fit();
         lastTouch = ui.now;
     }
-    MuiRect legend = { compact ? center.x - w - ui.dp(4) : center.x, compact ? center.y : center.bottom() + ui.dp(4), w, h };
-    if (ui.button(id + ".legend", legend, U"LEGEND")) showLegend = !showLegend;
+    ui.drawButton(legend, U"LEGEND", legendPressed);
+    if (legendTapped) showLegend = !showLegend;
     float buttonsLeft = std::min(center.x, legend.x);
     float buttonsTop = std::min(center.y, legend.y);
     overlayButtons = { buttonsLeft, buttonsTop, std::max(center.right(), legend.right()) - buttonsLeft, std::max(center.bottom(), legend.bottom()) - buttonsTop };

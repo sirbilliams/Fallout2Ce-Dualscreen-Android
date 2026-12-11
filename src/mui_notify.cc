@@ -46,6 +46,8 @@ namespace {
     // the notifications).
     bool gHudThisFrame = false;
     MuiRect gHudArea;
+    // 0 - as many as `kMaxHudLines`.
+    int gHudMaxLines = 0;
     bool gHudLogOpen = false;
     bool gHudShownLast = false;
 
@@ -99,8 +101,9 @@ namespace {
             }
         }
 
-        if (lines.size() > kMaxHudLines) {
-            lines.erase(lines.begin(), lines.end() - kMaxHudLines);
+        size_t maxLines = gHudMaxLines > 0 ? std::min<size_t>(gHudMaxLines, kMaxHudLines) : kMaxHudLines;
+        if (lines.size() > maxLines) {
+            lines.erase(lines.begin(), lines.end() - maxLines);
         }
 
         float rowHeight = muiLineHeight(size) + padding;
@@ -219,10 +222,11 @@ void muiNotifyClear()
     gNotices.clear();
 }
 
-void muiNotifyHudArea(const MuiRect& area, bool logOpen)
+void muiNotifyHudArea(const MuiRect& area, bool logOpen, int maxLines)
 {
     gHudThisFrame = true;
     gHudArea = area;
+    gHudMaxLines = maxLines;
     gHudLogOpen = logOpen;
 }
 

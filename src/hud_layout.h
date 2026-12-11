@@ -75,6 +75,14 @@ enum class HudElementId {
     TacticalView,
     // The bottom screen's touchpad page (mui_touchpad.h).
     Touchpad,
+    // The Full map dashboard: the quick slots' strip, and the list of what
+    // has no button in its row.
+    QuickSlots,
+    More,
+    // The combat views: aim mode, and the switch between the list and
+    // the map.
+    Aim,
+    CombatView,
     Count,
 };
 

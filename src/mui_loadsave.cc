@@ -401,7 +401,7 @@ namespace {
 
         MuiRect content;
         MuiRect tabs;
-        muiDialogLayout(ui, &content, &tabs);
+        muiDialogLayout(ui, &content, &tabs, 1);
 
         if (muiGameScreenTabs(ui, tabs, "loadsave", MuiGameScreenTab::None, false) == MuiGameScreenTab::Back) {
             back();
@@ -523,7 +523,7 @@ namespace {
             if (isNew) {
                 muiStrokeRoundRect(rect, ui.dp(5.0f), ui.dp(1.0f), theme.accent);
                 std::u32string title = U"+ " + text(kTextNewSave, "New save");
-                muiDrawTextAligned(title, { textX, rect.y, textWidth, rect.h }, muiFitTextSize(title, textWidth, ui.dp(15.0f), ui.dp(11.0f)), theme.accent, MuiAlign::Start, MuiAlign::Center);
+                muiDrawTextAligned(muiShortenText(title, textWidth, muiFitTextSize(title, textWidth, ui.dp(15.0f), ui.dp(11.0f))), { textX, rect.y, textWidth, rect.h }, muiFitTextSize(title, textWidth, ui.dp(15.0f), ui.dp(11.0f)), theme.accent, MuiAlign::Start, MuiAlign::Center);
                 muiPopClip();
                 continue;
             }
@@ -562,7 +562,7 @@ namespace {
             std::u32string title = titleOf(info);
             MuiRect titleRect = { textX, rect.y + ui.dp(2.0f), textWidth, ui.dp(23.0f) };
             muiPushClip(titleRect);
-            muiDrawTextAligned(title, titleRect, muiFitTextSize(title, textWidth, ui.dp(15.0f), ui.dp(11.0f)), occupied ? theme.text : kDanger, MuiAlign::Start, MuiAlign::Center);
+            muiDrawTextAligned(muiShortenText(title, textWidth, muiFitTextSize(title, textWidth, ui.dp(15.0f), ui.dp(11.0f))), titleRect, muiFitTextSize(title, textWidth, ui.dp(15.0f), ui.dp(11.0f)), occupied ? theme.text : kDanger, MuiAlign::Start, MuiAlign::Center);
 
             muiPopClip();
 
@@ -573,8 +573,8 @@ namespace {
                     ? placeOf(info)
                     : text(1064, "Level") + U" " + (info.level > 0 ? muiDecodeUtf8(std::to_string(info.level).c_str()) : U"?");
                 std::u32string stamp = gameDateText(info.gameDay, info.gameMonth, info.gameYear, info.gameTime);
-                muiDrawTextAligned(stamp, { textX, rect.y + ui.dp(47.0f), rowTextWidth, ui.dp(18.0f) }, muiFitTextSize(stamp, rowTextWidth, ui.dp(10.0f), ui.dp(7.0f)), theme.textDim, MuiAlign::Start, MuiAlign::Center);
-                muiDrawTextAligned(subtitle, { textX, rect.y + ui.dp(25.0f), rowTextWidth, ui.dp(19.0f) }, muiFitTextSize(subtitle, rowTextWidth, ui.dp(12.0f), ui.dp(8.0f)), theme.textDim, MuiAlign::Start, MuiAlign::Center);
+                muiDrawTextAligned(muiShortenText(stamp, rowTextWidth, muiFitTextSize(stamp, rowTextWidth, ui.dp(10.0f), ui.dp(7.0f))), { textX, rect.y + ui.dp(47.0f), rowTextWidth, ui.dp(18.0f) }, muiFitTextSize(stamp, rowTextWidth, ui.dp(10.0f), ui.dp(7.0f)), theme.textDim, MuiAlign::Start, MuiAlign::Center);
+                muiDrawTextAligned(muiShortenText(subtitle, rowTextWidth, muiFitTextSize(subtitle, rowTextWidth, ui.dp(12.0f), ui.dp(8.0f))), { textX, rect.y + ui.dp(25.0f), rowTextWidth, ui.dp(19.0f) }, muiFitTextSize(subtitle, rowTextWidth, ui.dp(12.0f), ui.dp(8.0f)), theme.textDim, MuiAlign::Start, MuiAlign::Center);
             }
 
             muiPopClip();

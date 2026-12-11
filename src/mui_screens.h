@@ -31,7 +31,11 @@ enum class MuiDialogTab {
 // name, caps and last reply.
 void muiGameDialogBuildBarterTop(MuiContext& ui);
 
-void muiDialogLayout(MuiContext& ui, MuiRect* content, MuiRect* tabs);
+void muiDialogLayout(MuiContext& ui, MuiRect* content, MuiRect* tabs, int buttonCount = 5);
+
+// [text] cut to fit [width] at [size], with dots for what is left out (a
+// name in a chip or a header that can't be made smaller any more).
+std::u32string muiShortenText(const std::u32string& text, float width, float size);
 
 // Tab buttons in [column] (barter only when available), returns the tapped
 // tab or -1.

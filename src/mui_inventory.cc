@@ -15,6 +15,7 @@
 #include "kb.h"
 #include "mui_combat_panel.h"
 #include "mui_icons.h"
+#include "mui_screen_layouts.h"
 #include "object.h"
 #include "proto_types.h"
 #include "stat.h"
@@ -244,7 +245,7 @@ namespace {
 
         MuiRect content;
         MuiRect tabs;
-        muiDialogLayout(ui, &content, &tabs);
+        muiDialogLayout(ui, &content, &tabs, view.critter == gDude ? 5 : 1);
 
         // Back: closes the open container, then the inventory. The other game
         // screens: the inventory closes and the game opens them.
@@ -482,11 +483,10 @@ namespace {
             selected = nullptr;
         }
 
-        // Turn hint under the feet.
-        float turnSize = figure.w * 0.55f;
-        float turnHeight = turnSize * 0.3f;
-        // The ellipse's lowest point is 0.1 of the icon below its center.
-        muiDrawIcon(MuiIcon::Turn, figure.centerX(), figure.bottom() - ui.dp(10.0f) - turnSize * 0.1f, turnSize, ui.dp(1.8f), turning ? theme.accent : theme.textDim);
+        // Turn hint under the feet, in a band of its own: a flat arrow, or the
+        // game's button art (as tall as wide) with the Fallout skin.
+        MuiFigureLayout figureLayout = muiFigureLayout(figure, ui.dp(1.0f), muiSkinFallout());
+        muiDrawIcon(MuiIcon::Turn, figureLayout.turn.centerX(), figureLayout.turn.centerY(), figureLayout.turn.w, ui.dp(1.8f), turning ? theme.accent : theme.textDim);
 
         // One scale for all directions (fits the tallest), so the figure
         // keeps its size while turning; wide frames (spear) may cross the
@@ -504,8 +504,7 @@ namespace {
         int height;
         SDL_Texture* texture = muiArtTexture(view.bodyFrmId, 0, &width, &height, view.bodyRotation);
         if (texture != nullptr && maxHeight > 0) {
-            MuiRect area = figure.inset(ui.dp(6.0f));
-            area.h -= turnHeight;
+            MuiRect area = figureLayout.art;
             float scale = area.h / maxHeight;
             if (scale >= 1.0f) {
                 scale = std::floor(scale);

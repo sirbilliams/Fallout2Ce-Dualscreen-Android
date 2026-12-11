@@ -6,27 +6,14 @@
 
 #include <SDL.h>
 
+#include "mui_rect.h"
+
 namespace fallout {
 
 class FrmId;
 
 // Drawing primitives of the mobile UI (see mui.h). Everything is in renderer
 // output pixels (physical screen pixels), not in game logical pixels.
-
-struct MuiRect {
-    float x = 0.0f;
-    float y = 0.0f;
-    float w = 0.0f;
-    float h = 0.0f;
-
-    bool contains(float px, float py) const { return px >= x && px < x + w && py >= y && py < y + h; }
-    MuiRect inset(float d) const { return { x + d, y + d, w - d * 2.0f, h - d * 2.0f }; }
-    MuiRect inset(float dx, float dy) const { return { x + dx, y + dy, w - dx * 2.0f, h - dy * 2.0f }; }
-    float right() const { return x + w; }
-    float bottom() const { return y + h; }
-    float centerX() const { return x + w / 2.0f; }
-    float centerY() const { return y + h / 2.0f; }
-};
 
 struct MuiColor {
     Uint8 r = 0;

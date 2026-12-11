@@ -146,7 +146,7 @@ namespace {
 
         MuiRect content;
         MuiRect rail;
-        muiDialogLayout(ui, &content, &rail);
+        muiDialogLayout(ui, &content, &rail, 1);
         if (target == -1 && muiGameScreenTabs(ui, rail, "elevator", MuiGameScreenTab::None, false) == MuiGameScreenTab::Back) {
             back();
         }

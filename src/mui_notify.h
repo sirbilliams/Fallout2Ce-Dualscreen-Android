@@ -35,7 +35,9 @@ void muiNotifyClear();
 
 // Touch HUD: shows log notifications next to its log button this frame in
 // [area] (bottom aligned), or none while [logOpen] (the log shows them).
-void muiNotifyHudArea(const MuiRect& area, bool logOpen);
+// [maxLines] above 0: no more than that many lines, the newest (an area
+// that is a line of its own).
+void muiNotifyHudArea(const MuiRect& area, bool logOpen, int maxLines = 0);
 
 // mui.cc: draws notifications over every screen.
 void muiNotifyRender(MuiContext& ui);

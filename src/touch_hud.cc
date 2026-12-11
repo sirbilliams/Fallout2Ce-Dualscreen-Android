@@ -19,6 +19,7 @@
 #include "combat_ai.h"
 #include "critter.h"
 #include "dbox.h"
+#include "dev_autotest.h"
 #include "display_monitor.h"
 #include "game.h"
 #include "game_charset.h"
@@ -42,6 +43,7 @@
 #include "mui_icons.h"
 #include "mui_map_view.h"
 #include "mui_notify.h"
+#include "mui_screen_layouts.h"
 #include "mui_screens.h"
 #include "mui_skin.h"
 #include "object.h"
@@ -73,6 +75,7 @@ namespace {
     constexpr int kEventTacticalView = 4;
     // Attack mode chip `index` - `kEventModeBase + index`.
     constexpr int kEventModeBase = 100;
+    constexpr int kEventMapWalkBase = 10000;
 
     // Highlight follows dude's line of sight (the mod updates every 10
     // frames while its key is held).
@@ -125,6 +128,10 @@ namespace {
         { {}, MuiIcon::PartyOrders, { 160, "Party orders" } }, // PartyOrders (HUD state only)
         { { GameCommandType::Hud, kEventTacticalView }, MuiIcon::TacticalView, { 373, "Tactical view" } }, // TacticalView
         { {}, MuiIcon::Touchpad, { 1120, "TOUCHPAD" } }, // Touchpad (opens the bottom screen's page)
+        { {}, MuiIcon::QuickSlots, { 114, "Quick slots" } }, // QuickSlots (HUD state only)
+        { {}, MuiIcon::Menu, { 115, "More" } }, // More (opens the list)
+        { {}, MuiIcon::Aim, { 1021, "AIM" } }, // Aim (the combat views' aim mode)
+        { {}, MuiIcon::Map, { 970, "Switch view" } }, // CombatView (list or map)
     };
 
     // Orders of the Party Orders mod: the button presses the mod's hotkeys
@@ -260,6 +267,42 @@ namespace {
     // Orders with keys, empty without the mod.
     std::vector<AvailableOrder> gPartyOrders;
 
+    // The Full map dashboard (`[touch] dashboard_layout` 3): its quick slots
+    // are a strip that opens over the row, and what has no button in the row
+    // is in the More list. A choice there runs on the next frame, as a tap
+    // on that button would (`HudElementId`, or `kMoreParty`).
+    constexpr int kMoreParty = static_cast<int>(HudElementId::Count);
+    bool gQuickSlotsOpen = false;
+    std::vector<int> gMoreItems;
+    std::vector<HudElementId> gCombatOverflow;
+    std::vector<InterfaceItemAction> gModesListed;
+    int gPendingElement = -1;
+    // Which of the layouts that lay themselves out was built last: 0
+    // none, 1 the Full map dashboard, 2 a combat view.
+    int gOwnLayout = 0;
+    // Buttons wide enough for a name show the icon alone (the combat
+    // views' row).
+    bool gButtonIconsOnly = false;
+    struct CombatMapMarker {
+        MuiRect rect;
+        MuiCombatTarget target;
+    };
+
+    // A touch picks from the markers that were drawn before it started.
+    int gLastCombatView = 0;
+    std::vector<CombatMapMarker> gCombatMapMarkers;
+    std::vector<CombatMapMarker> gCombatMapTap;
+    bool gCombatMapFramed = false;
+    float gCombatMapZoom = 0.0f;
+    // A map of its own, so the dashboard's keeps its zoom and its place.
+    MuiMapView gCombatMap;
+    std::string gCombatMapKey;
+
+    bool fullMapDashboard(const MuiContext& ui)
+    {
+        return ui.surface == MuiSurface::Bottom && settings.touch.dashboard_layout == 3;
+    }
+
     // Dual-screen devices: the dashboard's live map (the automap of where
     // dude is, following him), between the HUD's groups on the bottom screen.
     // The view is taken again this often (it is what opening the automap
@@ -393,6 +436,8 @@ namespace {
         muiStrokeCircle(x, y, ui.dp(4.0f), ui.dp(1.5f), kLiveMapDude);
     }
 
+    void buildIndicators(MuiContext& ui, const MuiRect& rect);
+
     bool gPartyPanel = false;
     void buildPartyPanel(MuiContext& ui, const MuiRect& rect)
     {
@@ -461,22 +506,27 @@ namespace {
             return;
         }
 
-        MuiRect nav { rect.x, rect.y, rect.w, ui.dp(30) };
-        bool pressed;
-        MuiRect mapTab { nav.x, nav.y, nav.w / 2, nav.h };
-        MuiRect partyTab { nav.centerX(), nav.y, nav.w / 2, nav.h };
-        if (ui.touchable("hud.nav.map", mapTab, &pressed)) gPartyPanel = false;
-        themedButton(ui, mapTab, !gPartyPanel);
-        muiDrawTextAligned(U"MAP", mapTab, ui.dp(13), theme.text, MuiAlign::Center, MuiAlign::Center);
-        if (ui.touchable("hud.nav.party", partyTab, &pressed)) gPartyPanel = true;
-        themedButton(ui, partyTab, gPartyPanel);
-        muiDrawTextAligned(muiDecodeGameText(muiText(1041, "PARTY")), partyTab, ui.dp(13), theme.text, MuiAlign::Center, MuiAlign::Center);
-        if (gPartyPanel) {
-            buildPartyPanel(ui, { rect.x, nav.bottom() + ui.dp(3), rect.w, rect.bottom() - nav.bottom() - ui.dp(3) });
-            return;
+        // The Full map dashboard has the party in its More list: the tabs are
+        // there only while the party is shown, as the way back to the map.
+        bool fullMap = fullMapDashboard(ui);
+        bool pressed = false;
+        if (!fullMap || gPartyPanel) {
+            MuiRect nav { rect.x, rect.y, rect.w, ui.dp(30) };
+            MuiRect mapTab { nav.x, nav.y, nav.w / 2, nav.h };
+            MuiRect partyTab { nav.centerX(), nav.y, nav.w / 2, nav.h };
+            if (ui.touchable("hud.nav.map", mapTab, &pressed)) gPartyPanel = false;
+            themedButton(ui, mapTab, !gPartyPanel);
+            muiDrawTextAligned(U"MAP", mapTab, ui.dp(13), theme.text, MuiAlign::Center, MuiAlign::Center);
+            if (ui.touchable("hud.nav.party", partyTab, &pressed)) gPartyPanel = true;
+            themedButton(ui, partyTab, gPartyPanel);
+            muiDrawTextAligned(muiDecodeGameText(muiText(1041, "PARTY")), partyTab, ui.dp(13), theme.text, MuiAlign::Center, MuiAlign::Center);
+            if (gPartyPanel) {
+                buildPartyPanel(ui, { rect.x, nav.bottom() + ui.dp(3), rect.w, rect.bottom() - nav.bottom() - ui.dp(3) });
+                return;
+            }
+            rect.y = nav.bottom() + ui.dp(3);
+            rect.h = area.bottom() - rect.y;
         }
-        rect.y = nav.bottom() + ui.dp(3);
-        rect.h = area.bottom() - rect.y;
         Map map = mapGetCurrentMap();
         if (!mapIsValid(map)) {
             return;
@@ -524,8 +574,14 @@ namespace {
             inner.h = rect.bottom() - (bezel + ui.dp(3.0f)) - inner.y;
         }
 
-        // Dude's HP along the bottom.
-        if (ui.surface != MuiSurface::Bottom || settings.touch.dashboard_layout == 0) {
+        // Dude's HP: across the top edge in the Full map dashboard (nothing
+        // else there shows it), along the bottom in the classic one.
+        if (fullMap) {
+            float barHeight = ui.dp(16.0f);
+            muiDualHitPointsBar(ui, { inner.x, inner.y, inner.w, barHeight });
+            inner.y += barHeight + ui.dp(4.0f);
+            inner.h -= barHeight + ui.dp(4.0f);
+        } else if (ui.surface != MuiSurface::Bottom || settings.touch.dashboard_layout == 0) {
             float barHeight = ui.dp(16.0f);
             MuiRect hitPoints = { inner.x, inner.bottom() - barHeight, inner.w, barHeight };
             muiDualHitPointsBar(ui, hitPoints);
@@ -576,10 +632,14 @@ namespace {
         }
         gLiveMapCameraTime = ui.now;
 
+        float buttonSize = ui.dp(inner.h < ui.dp(150.0f) ? 30.0f : 40.0f);
+        MuiRect open = { inner.right() - buttonSize - ui.dp(4.0f), inner.y + ui.dp(4.0f), buttonSize, buttonSize };
+        bool openTapped = ui.touchable("hud.livemap.open", open, &pressed);
+
         muiPushClip(inner);
         gLiveMap.reservedRight = ui.dp(48.0f);
         gLiveMap.build(ui, "hud.livemap", inner, markers, &labels);
-        if (gLiveMap.tappedTile >= 0) gameCommandPost(GameCommandType::Hud, 10000 + gLiveMap.tappedTile);
+        if (gLiveMap.tappedTile >= 0) gameCommandPost(GameCommandType::Hud, kEventMapWalkBase + gLiveMap.tappedTile);
         float dudeX;
         float dudeY;
         if (dudeShown && gLiveMap.tileToScreen(static_cast<float>(gLiveMapView.dudeX), static_cast<float>(gLiveMapView.dudeY), &dudeX, &dudeY)) {
@@ -597,7 +657,6 @@ namespace {
         bool thin = inner.h < ui.dp(150.0f);
         float size = ui.dp(thin ? 10.0f : 12.0f);
         float padding = ui.dp(thin ? 6.0f : 8.0f);
-        float buttonSize = ui.dp(thin ? 30.0f : 40.0f);
         float chipWidth = std::min(muiTextWidth(chipText, size) + padding * 2.0f, inner.w - buttonSize - ui.dp(16.0f));
         MuiRect chip = { inner.x + ui.dp(4.0f), inner.y + ui.dp(4.0f), chipWidth, ui.dp(thin ? 18.0f : 24.0f) };
         muiFillRoundRect(chip, chip.h / 2.0f, muiRgb(0x070A06, 215));
@@ -608,14 +667,22 @@ namespace {
 
         // The full map screen (the game's automap, its details and motion
         // sensor), top right.
-        MuiRect open = { inner.right() - buttonSize - ui.dp(4.0f), inner.y + ui.dp(4.0f), buttonSize, buttonSize };
-        pressed = false;
-        if (ui.touchable("hud.livemap.open", open, &pressed)) {
+        if (openTapped) {
             sendCommand({ GameCommandType::Automap });
         }
         muiFillRoundRect(open, ui.dp(6.0f), pressed ? theme.buttonPressed : theme.button);
         muiStrokeRoundRect(open, ui.dp(6.0f), ui.dp(1.0f), theme.buttonBorder);
         muiDrawIcon(MuiIcon::Expand, open.centerX(), open.centerY(), buttonSize * 0.55f, ui.dp(2.0f), theme.buttonText);
+
+        // SNEAK, LEVEL, POISONED...: on the caption's line, in what the
+        // caption and the button leave.
+        if (fullMap) {
+            float left = chip.right() + ui.dp(6.0f);
+            MuiRect indicators = { left, chip.y, open.x - ui.dp(6.0f) - left, chip.h };
+            if (indicators.w > ui.dp(40.0f)) {
+                buildIndicators(ui, indicators);
+            }
+        }
     }
 
     // MARK: Drawing
@@ -676,6 +743,13 @@ namespace {
             return gCombatButtonsEnabled ? ButtonLook::Normal : ButtonLook::Disabled;
         case HudElementId::TacticalView:
             return tacticalViewIsOn() ? ButtonLook::Active : ButtonLook::Normal;
+        case HudElementId::QuickSlots:
+            return gQuickSlotsOpen ? ButtonLook::Active : ButtonLook::Normal;
+        case HudElementId::Aim:
+            if (!gCombatButtonsEnabled || !muiCombatCanAim()) {
+                return ButtonLook::Disabled;
+            }
+            return muiCombatAimMode() ? ButtonLook::Active : ButtonLook::Normal;
         default:
             return ButtonLook::Normal;
         }
@@ -773,6 +847,125 @@ namespace {
             []() { return hudVisible(); });
     }
 
+    // The Full map dashboard's list of what has no button in its row (the
+    // party's and the touchpad's names as the others are written, not as
+    // their tabs' capitals).
+    constexpr HudText kTextMoreParty = { 964, "Party" };
+    constexpr HudText kTextMoreTouchpad = { 965, "Touchpad" };
+    void openMore(const MuiRect& button)
+    {
+        if (muiIsActionListOpen("hud.more")) {
+            muiCloseActionList();
+            return;
+        }
+
+        gMoreItems.clear();
+        std::vector<MuiActionItem> items;
+        auto add = [&](HudElementId id) {
+            const ElementInfo& info = kElementInfos[static_cast<int>(id)];
+            gMoreItems.push_back(static_cast<int>(id));
+            items.push_back({ info.icon, muiDecodeGameText(text(info.name)) });
+        };
+
+        add(HudElementId::Skills);
+        add(HudElementId::Sneak);
+        add(HudElementId::Highlight);
+        add(HudElementId::Map);
+        add(HudElementId::Log);
+        if (partyOrdersAvailable()) {
+            add(HudElementId::PartyOrders);
+        }
+        if (muiCombatView() != 0) {
+            for (HudElementId id : gCombatOverflow)
+                add(id);
+            // The combat views' row has no button for these; the party's
+            // panel is the dashboard's.
+            add(HudElementId::Character);
+            add(HudElementId::Pipboy);
+            if (settings.enhancements.tactical_view) {
+                add(HudElementId::TacticalView);
+            }
+        } else {
+            gMoreItems.push_back(kMoreParty);
+            items.push_back({ MuiIcon::Party, muiDecodeGameText(text(kTextMoreParty)) });
+        }
+        add(HudElementId::Touchpad);
+        items.back().label = muiDecodeGameText(text(kTextMoreTouchpad));
+        add(HudElementId::QuickSave);
+        add(HudElementId::QuickLoad);
+        add(HudElementId::Menu);
+
+        muiShowActionList(
+            "hud.more", items, button, button,
+            [](int index) {
+                if (index >= 0 && index < static_cast<int>(gMoreItems.size())) {
+                    gPendingElement = gMoreItems[index];
+                }
+            },
+            []() { return hudVisible(); });
+    }
+
+    // What a tap on the element's button does ([rect] - the button, for
+    // what opens next to it).
+    void activateElement(HudElementId id, const MuiRect& rect)
+    {
+        if (id == HudElementId::Log) {
+            _gsound_med_butt_press(-1, 0);
+            gLogOpen = !gLogOpen;
+            gLogScrollToEnd = true;
+            return;
+        }
+
+        if (id == HudElementId::PartyOrders) {
+            _gsound_med_butt_press(-1, 0);
+            openPartyOrders(rect);
+            return;
+        }
+
+        if (id == HudElementId::Touchpad) {
+            _gsound_med_butt_press(-1, 0);
+            muiTouchpadOpen();
+            return;
+        }
+
+        if (id == HudElementId::QuickSlots) {
+            _gsound_med_butt_press(-1, 0);
+            gQuickSlotsOpen = !gQuickSlotsOpen;
+            return;
+        }
+
+        if (id == HudElementId::More) {
+            _gsound_med_butt_press(-1, 0);
+            openMore(rect);
+            return;
+        }
+
+        if (id == HudElementId::Aim) {
+            _gsound_med_butt_press(-1, 0);
+            muiCombatSetAimMode(!muiCombatAimMode());
+            return;
+        }
+
+        if (id == HudElementId::CombatView) {
+            // The other view, remembered.
+            _gsound_med_butt_press(-1, 0);
+            settings.touch.combat_view = settings.touch.combat_view == 2 ? 1 : 2;
+            settingsSave();
+            if (muiIsActionListOpen("hud.targets")) {
+                muiCloseActionList();
+            }
+            return;
+        }
+
+        // Skills again while choosing the skill's target: cancel it.
+        if (id == HudElementId::Skills && targetingSkill() != SKILL_INVALID) {
+            sendCommand({ GameCommandType::Hud, kEventCancelTarget });
+            return;
+        }
+
+        sendCommand(kElementInfos[static_cast<int>(id)].command);
+    }
+
     // While the game waits for a skill's target: which skill, at the top.
     void buildTargetHint(MuiContext& ui)
     {
@@ -850,6 +1043,8 @@ namespace {
         const ElementInfo& info = kElementInfos[static_cast<int>(id)];
         ButtonLook look = buttonLook(id);
         std::string widget = elementWidgetId(id);
+        // The view switch shows the view it goes to.
+        MuiIcon icon = id == HudElementId::CombatView ? (settings.touch.combat_view == 2 ? MuiIcon::List : MuiIcon::Map) : info.icon;
 
         bool pressed;
         bool longPressed;
@@ -864,7 +1059,9 @@ namespace {
         (void)framed;
         // Metal buttons (mui_skin.h): amber icons, dimmed when not
         // available, an amber rim while on (sneak, highlight).
-        MuiColor color = look == ButtonLook::Disabled ? muiRgb(0x5E4E38) : theme.accent;
+        // (A dim accent, not a fixed brown: that one is the Classic
+        // theme's plate, where the icon was not to be seen at all.)
+        MuiColor color = look == ButtonLook::Disabled ? theme.accent.withAlpha(90) : theme.accent;
         bool down = pressed && look != ButtonLook::Disabled;
         if (down) {
             color = theme.buttonText;
@@ -878,13 +1075,13 @@ namespace {
 
         float iconSize = std::min(rect.h * 0.5f, ui.dp(22.0f));
         float thickness = ui.dp(1.8f);
-        if (rect.w > rect.h * 1.5f) {
+        if (rect.w > rect.h * 1.5f && !gButtonIconsOnly) {
             float iconX = rect.x + ui.dp(8.0f) + iconSize / 2.0f;
-            muiDrawIcon(info.icon, iconX, rect.centerY(), iconSize * 0.8f, thickness, color);
+            muiDrawIcon(icon, iconX, rect.centerY(), iconSize * 0.8f, thickness, color);
             MuiRect labelRect = { iconX + iconSize / 2.0f + ui.dp(2.0f), rect.y, rect.right() - iconX - iconSize / 2.0f - ui.dp(4.0f), rect.h };
             drawLabel(ui, labelRect, muiDecodeGameText(text(info.name)), color, 13.0f);
         } else {
-            muiDrawIcon(info.icon, rect.centerX(), rect.centerY(), iconSize, thickness, color);
+            muiDrawIcon(icon, rect.centerX(), rect.centerY(), iconSize, thickness, color);
         }
 
         if (unavailable) {
@@ -900,32 +1097,7 @@ namespace {
             return;
         }
 
-        if (id == HudElementId::Log) {
-            _gsound_med_butt_press(-1, 0);
-            gLogOpen = !gLogOpen;
-            gLogScrollToEnd = true;
-            return;
-        }
-
-        if (id == HudElementId::PartyOrders) {
-            _gsound_med_butt_press(-1, 0);
-            openPartyOrders(rect);
-            return;
-        }
-
-        if (id == HudElementId::Touchpad) {
-            _gsound_med_butt_press(-1, 0);
-            muiTouchpadOpen();
-            return;
-        }
-
-        // Skills again while choosing the skill's target: cancel it.
-        if (id == HudElementId::Skills && targetingSkill() != SKILL_INVALID) {
-            sendCommand({ GameCommandType::Hud, kEventCancelTarget });
-            return;
-        }
-
-        sendCommand(info.command);
+        activateElement(id, rect);
     }
 
     // MARK: Status (AP and HP)
@@ -1617,11 +1789,498 @@ namespace {
     bool HudScreen::isActive()
     {
         if (!hudVisible()) {
+            gCombatMapMarkers.clear();
+            gCombatMapTap.clear();
             gElementRects.clear();
             gModeChips.clear();
+            gPendingElement = -1;
             return false;
         }
         return true;
+    }
+
+    // What was chosen in the More list, [more] - its button.
+    void runPendingElement(const MuiRect& more)
+    {
+        if (gPendingElement == -1) {
+            return;
+        }
+
+        int pending = gPendingElement;
+        gPendingElement = -1;
+        if (pending == kMoreParty) {
+            _gsound_med_butt_press(-1, 0);
+            gPartyPanel = !gPartyPanel;
+        } else if (gEnabled) {
+            if (pending == static_cast<int>(HudElementId::Log)) {
+                gPartyPanel = false;
+            }
+            activateElement(static_cast<HudElementId>(pending), more);
+        }
+    }
+
+    // The combat views' map (`[touch] combat_view` 2): the live map held on
+    // the fight, each enemy in sight a marker with the chance to hit it. A
+    // tap on a marker is the attack (in aim mode: the body to pick a part
+    // on); a tap on the map does nothing.
+    void buildCombatMap(MuiContext& ui, const MuiCombatViewLayout& layout)
+    {
+        themedWell(ui, layout.area);
+        const MuiRect& inner = layout.map;
+        Map map = mapGetCurrentMap();
+        if (!mapIsValid(map) || gDude == nullptr || gDude->tile == -1 || inner.w <= 0.0f || inner.h <= 0.0f) {
+            gCombatMapMarkers.clear();
+            gCombatMapTap.clear();
+            return;
+        }
+
+        std::string key = "hud.combatmap." + std::to_string(map) + "." + std::to_string(gElevation);
+        if (key != gCombatMapKey || gLiveMapTime == 0 || ui.now - gLiveMapTime >= kLiveMapRefreshMs) {
+            automapGetLiveView(gElevation, &gLiveMapView);
+            gLiveMapTime = ui.now != 0 ? ui.now : 1;
+        }
+        gCombatMap.setTiles(key, gLiveMapView.tiles, HEX_GRID_WIDTH, HEX_GRID_HEIGHT);
+        if (key != gCombatMapKey) {
+            gCombatMapKey = key;
+            gCombatMapFramed = false;
+            gCombatMapMarkers.clear();
+            gCombatMapTap.clear();
+        }
+        if (gCombatMap.isEmpty()) {
+            gCombatMapMarkers.clear();
+            gCombatMapTap.clear();
+            return;
+        }
+        gCombatMap.setFloors(gLiveMapView.floors, kAutomapFloorWidth, kAutomapFloorHeight);
+
+        std::vector<MuiMapMarker> markers;
+        std::vector<MuiMapLabel> labels;
+        muiAutomapDetail(gLiveMapView, false, &markers, &labels);
+
+        // The fight: dude and the enemies in sight, in the map's tiles (its
+        // columns are mirrored).
+        auto tileX = [](int tile) { return static_cast<float>(HEX_GRID_WIDTH - 1 - tile % HEX_GRID_WIDTH); };
+        auto tileY = [](int tile) { return static_cast<float>(tile / HEX_GRID_WIDTH); };
+        std::vector<MuiCombatTarget> targets = muiCombatTargets();
+        float minX = tileX(gDude->tile);
+        float maxX = minX;
+        float minY = tileY(gDude->tile);
+        float maxY = minY;
+        for (const MuiCombatTarget& target : targets) {
+            if (target.combatant.critter->tile == -1) {
+                continue;
+            }
+            minX = std::min(minX, tileX(target.combatant.critter->tile));
+            maxX = std::max(maxX, tileX(target.combatant.critter->tile));
+            minY = std::min(minY, tileY(target.combatant.critter->tile));
+            maxY = std::max(maxY, tileY(target.combatant.critter->tile));
+        }
+
+        // Zoomed to hold it when the fight starts, and out again only
+        // when it grows past that (a pinch is the player's otherwise);
+        // centred on it unless a finger moved the map a moment ago.
+        MuiFightFrame frame = muiFightFrame(tileX(gDude->tile), tileY(gDude->tile), minX, maxX, minY, maxY, inner.w / ui.dp(1.0f), inner.h / ui.dp(1.0f));
+        if (!gCombatMapFramed || frame.tileDp < gCombatMapZoom - 0.01f) {
+            gCombatMapFramed = true;
+            gCombatMapZoom = frame.tileDp;
+            gCombatMap.zoomTo(frame.tileDp);
+        }
+        unsigned int touched = gCombatMap.lastTouchTime();
+        if (!ui.pointerDown() && (touched == 0 || ui.now - touched >= kLiveMapHoldMs)) {
+            gCombatMap.follow(frame.centerX + 0.5f, frame.centerY + 0.5f);
+        }
+
+        gCombatMap.controlStrip = layout.mapControls;
+        gCombatMap.showControls = layout.mapControls.w > 0.0f;
+        gCombatMap.inertTaps = true;
+        gCombatMap.build(ui, "hud.combatmap", inner, markers, &labels);
+        if (gCombatMap.tapStarted) {
+            gCombatMapTap.clear();
+            std::vector<MuiRect> rects;
+            rects.reserve(gCombatMapMarkers.size());
+            for (const CombatMapMarker& marker : gCombatMapMarkers) {
+                rects.push_back(marker.rect);
+            }
+            for (int index : muiTargetsAt(rects, ui.pointerX(), ui.pointerY())) {
+                gCombatMapTap.push_back(gCombatMapMarkers[index]);
+            }
+        }
+        gCombatMapMarkers.clear();
+        muiPushClip(inner);
+
+        float dudeX;
+        float dudeY;
+        if (gCombatMap.tileToScreen(tileX(gDude->tile), tileY(gDude->tile), &dudeX, &dudeY)) {
+            drawLiveMapDude(ui, dudeX, dudeY);
+        }
+
+        // The markers, where the map is now.
+        std::vector<MuiRect> chips;
+        for (const MuiCombatTarget& target : targets) {
+            float x;
+            float y;
+            int tile = target.combatant.critter->tile;
+            if (tile == -1 || !gCombatMap.tileToScreen(tileX(tile), tileY(tile), &x, &y)) {
+                continue;
+            }
+
+            float reach = ui.dp(20.0f);
+            float left = std::max(x - reach, inner.x);
+            float top = std::max(y - reach, inner.y);
+            MuiRect hitRect = { left, top, std::min(x + reach, inner.right()) - left, std::min(y + reach, inner.bottom()) - top };
+            gCombatMapMarkers.push_back({ hitRect, target });
+            ui.mark(muiCombatTargetWidgetId("combat.target", target.combatant), hitRect, target.active);
+
+            float radius = ui.dp(9.0f);
+            if (ui.pointerDown() && !ui.secondPointerDown()
+                && std::any_of(gCombatMapTap.begin(), gCombatMapTap.end(), [&](const CombatMapMarker& marker) {
+                       return marker.target.active && marker.target.combatant == target.combatant;
+                   })) {
+                muiFillCircle(x, y, radius, target.color.withAlpha(110));
+            }
+            muiStrokeCircle(x, y, radius, ui.dp(2.0f), target.color);
+            muiFillCircle(x, y, ui.dp(2.5f), target.color);
+
+            // The chance next to the marker: over it, else under, right or
+            // left of it - the first place inside the map that is not on
+            // another enemy's chance.
+            std::u32string chance = muiDecodeUtf8((target.chance >= 0 ? std::to_string(target.chance) + "%" : std::string("--")).c_str());
+            float size = ui.dp(12.0f);
+            float chipHeight = ui.dp(18.0f);
+            float chipWidth = muiTextWidth(chance, size) + ui.dp(10.0f);
+            float away = radius + ui.dp(3.0f);
+            const MuiRect places[] = {
+                { x - chipWidth / 2.0f, y - away - chipHeight, chipWidth, chipHeight },
+                { x - chipWidth / 2.0f, y + away, chipWidth, chipHeight },
+                { x + away, y - chipHeight / 2.0f, chipWidth, chipHeight },
+                { x - away - chipWidth, y - chipHeight / 2.0f, chipWidth, chipHeight },
+            };
+            MuiRect chip = places[0];
+            for (const MuiRect& place : places) {
+                bool free = place.x >= inner.x && place.right() <= inner.right() && place.y >= inner.y && place.bottom() <= inner.bottom();
+                for (const MuiRect& other : chips) {
+                    free = free && !muiRectsOverlap(place, other);
+                }
+                if (free) {
+                    chip = place;
+                    break;
+                }
+            }
+            chips.push_back(chip);
+            muiFillRoundRect(chip, ui.dp(4.0f), muiRgb(0x070A06, 225));
+            muiStrokeRoundRect(chip, ui.dp(4.0f), ui.dp(1.0f), target.color);
+            muiDrawTextAligned(chance, chip, size, target.color, MuiAlign::Center, MuiAlign::Center);
+        }
+        muiPopClip();
+
+        // Not dude's turn: said on the map (nothing on it answers a tap).
+        if (!gCombatButtonsEnabled) {
+            std::u32string label = muiDecodeGameText(text(kTextEnemyTurn));
+            float size = ui.dp(13.0f);
+            MuiRect chip = { inner.x + ui.dp(6.0f), inner.y + ui.dp(6.0f), std::min(muiTextWidth(label, size) + ui.dp(16.0f), inner.w - ui.dp(12.0f)), ui.dp(24.0f) };
+            muiFillRoundRect(chip, ui.dp(5.0f), muiRgb(0x070A06, 225));
+            muiStrokeRoundRect(chip, ui.dp(5.0f), ui.dp(1.0f), kCombatRed);
+            muiDrawTextAligned(muiShortenText(label, chip.w - ui.dp(8.0f), size), chip, size, kCombatRed, MuiAlign::Center, MuiAlign::Center);
+        }
+        if (!gCombatMap.tapped) {
+            if (!ui.pointerDown()) {
+                gCombatMapTap.clear();
+            }
+            return;
+        }
+
+        auto picked = std::move(gCombatMapTap);
+        gCombatMapTap.clear();
+        for (CombatMapMarker& marker : picked) {
+            marker.target.active = marker.target.active && std::any_of(targets.begin(), targets.end(), [&](const MuiCombatTarget& target) {
+                return target.combatant == marker.target.combatant && target.active;
+            });
+        }
+        auto active = std::find_if(picked.begin(), picked.end(), [](const CombatMapMarker& marker) {
+            return marker.target.active;
+        });
+        if (active == picked.end()) {
+            return;
+        }
+        if (picked.size() == 1) {
+            muiCombatTapTarget(active->target.combatant);
+            return;
+        }
+
+        // Markers under one finger: the player says which.
+        std::vector<MuiCombatant> candidates;
+        std::vector<MuiActionItem> items;
+        for (const CombatMapMarker& marker : picked) {
+            const MuiCombatTarget& target = marker.target;
+            candidates.push_back(target.combatant);
+            MuiActionItem item = { MuiIcon::Target, target.name };
+            item.detail = muiDecodeUtf8((target.chance >= 0 ? std::to_string(target.chance) + "%" : std::string("--")).c_str());
+            item.enabled = target.active;
+            items.push_back(std::move(item));
+        }
+        muiShowActionList(
+            "hud.targets", items, active->rect, active->rect,
+            [candidates = std::move(candidates)](int index) {
+                if (index >= 0 && index < static_cast<int>(candidates.size())) {
+                    muiCombatTapTarget(candidates[index]);
+                }
+            },
+            []() { return hudVisible() && muiCombatView() == 2; });
+    }
+
+    // The combat views (`[touch] combat_view` 1 the list, 2 the map): the
+    // action points, HP, the weapon and its modes; the enemies; one row of
+    // buttons along the bottom edge.
+    void buildCombatView(MuiContext& ui)
+    {
+        bool mapView = settings.touch.combat_view == 2;
+
+        bool quickSlots = muiQuickUseEnabled();
+        if (!quickSlots) {
+            gQuickSlotsOpen = false;
+        }
+
+        std::vector<HudElementId> row = { HudElementId::SwapHands, HudElementId::Aim };
+        if (quickSlots) {
+            row.push_back(HudElementId::QuickSlots);
+        }
+        row.insert(row.end(), { HudElementId::Inventory, HudElementId::CombatView, HudElementId::More, HudElementId::EndTurn, HudElementId::EndCombat });
+
+        // Keep the end actions in the main row when HUD scaling narrows it.
+        int columns = muiCombatButtonColumns(ui.safeRect(), ui.dp(1.0f));
+        gCombatOverflow.clear();
+        for (HudElementId optional : { HudElementId::Inventory, HudElementId::QuickSlots, HudElementId::SwapHands }) {
+            if (static_cast<int>(row.size()) <= columns) break;
+            auto it = std::find(row.begin(), row.end(), optional);
+            if (it != row.end()) {
+                row.erase(it);
+                gCombatOverflow.push_back(optional);
+            }
+        }
+        MuiCombatViewLayout layout = muiCombatViewLayout(ui.safeRect(), ui.dp(1.0f), static_cast<int>(row.size()), 2, gQuickSlotsOpen ? muiQuickUseHeight(ui) : 0.0f, mapView);
+
+        // SNEAK, POISONED...: under the weapon's name when there are any.
+        MuiRect weapon = layout.weapon;
+        if (!gIndicators.empty()) {
+            weapon.h = layout.weapon.h * 0.5f;
+            buildIndicators(ui, { layout.weapon.x, weapon.bottom(), layout.weapon.w, layout.weapon.h - weapon.h });
+        }
+        muiCombatHeaderBuild(ui, layout.points, layout.health, weapon);
+        buildModes(ui, layout.modes);
+
+        MuiRect more;
+        gButtonIconsOnly = true;
+        for (size_t index = 0; index < row.size(); index++) {
+            HudElementId id = row[index];
+            gElementRects[static_cast<int>(id)] = layout.buttons[index];
+            if (id == HudElementId::More) {
+                more = layout.buttons[index];
+            }
+            buildButton(ui, id, layout.buttons[index], false);
+        }
+        gButtonIconsOnly = false;
+
+        // What opens next to a button that is in the More list here opens
+        // next to More.
+        for (HudElementId id : { HudElementId::Skills, HudElementId::Sneak, HudElementId::Highlight, HudElementId::PartyOrders, HudElementId::Character, HudElementId::Pipboy, HudElementId::Map, HudElementId::TacticalView, HudElementId::Log, HudElementId::Touchpad, HudElementId::QuickSave, HudElementId::QuickLoad, HudElementId::Menu }) {
+            gElementRects[static_cast<int>(id)] = more;
+        }
+
+        for (HudElementId id : gCombatOverflow)
+            gElementRects[static_cast<int>(id)] = more;
+        runPendingElement(more);
+
+        if (layout.quick.w > 0.0f) {
+            muiQuickUseBuild(ui, layout.quick);
+        }
+
+        // The log has the area while it is open (what is under it would
+        // have its touches). The called shot's body takes the map's place
+        // while a part is picked.
+        bool mapShown = mapView && !gLogOpen && muiCombatAimTarget().critter == nullptr;
+        if (gLogOpen) {
+            if (muiIsActionListOpen("hud.targets")) {
+                muiCloseActionList();
+            }
+            themedWell(ui, layout.area);
+            buildLog(ui, layout.area.inset(ui.dp(6.0f)));
+        } else if (mapShown) {
+            buildCombatMap(ui, layout);
+        } else {
+            if (muiIsActionListOpen("hud.targets")) {
+                muiCloseActionList();
+            }
+            muiCombatListBuild(ui, layout.area);
+        }
+
+        if (!mapShown) {
+            gCombatMapMarkers.clear();
+            gCombatMapTap.clear();
+        }
+
+        // The newest message of the log on its own line (the open log has
+        // them all).
+        muiNotifyHudArea(layout.messages, gLogOpen || layout.messages.h == 0.0f, 1);
+
+        buildTargetHint(ui);
+        buildTooltip(ui);
+    }
+
+    // The Full map dashboard's attack modes: a button next to the weapon
+    // that lists them (the weapon's button shows the one chosen).
+    void buildModesButton(MuiContext& ui, const MuiRect& rect, const InterfaceItemAction* actions, int count)
+    {
+        const MuiTheme& theme = muiTheme();
+        bool pressed;
+        bool tapped = ui.touchable(elementWidgetId(HudElementId::Modes), rect, &pressed);
+        muiSkinButton(ui, rect, pressed, false);
+        muiDrawIcon(MuiIcon::Modes, rect.centerX(), rect.centerY(), std::min(rect.h * 0.5f, ui.dp(22.0f)), ui.dp(1.8f), pressed ? theme.buttonText : theme.accent);
+
+        if (!tapped || !gEnabled) {
+            return;
+        }
+
+        _gsound_med_butt_press(-1, 0);
+        if (muiIsActionListOpen("hud.modes")) {
+            muiCloseActionList();
+            return;
+        }
+
+        gModesListed.assign(actions, actions + count);
+        std::vector<MuiActionItem> items;
+        for (int index = 0; index < count; index++) {
+            bool aiming;
+            InterfaceFrmId frmId = interfaceGetItemActionFrmId(actions[index], &aiming);
+            MuiIcon icon = aiming ? MuiIcon::Aim : (actions[index] == INTERFACE_ITEM_ACTION_RELOAD ? MuiIcon::Reload : MuiIcon::Target);
+            items.push_back({ icon, actionName(frmId) });
+        }
+
+        muiShowActionList(
+            "hud.modes", items, rect, rect,
+            [](int index) {
+                sendCommand({ GameCommandType::Hud, kEventModeBase + index });
+            },
+            []() { return hudVisible(); });
+    }
+
+    // The Full map dashboard (`[touch] dashboard_layout` 3): the live map
+    // over everything but one row of buttons along the bottom edge.
+    void buildFullMap(MuiContext& ui)
+    {
+        MuiRect screen = ui.screenRect();
+
+        InterfaceItemAction actions[INTERFACE_ITEM_ACTION_COUNT];
+        int modeCount = interfaceGetAvailableItemActions(actions, INTERFACE_ITEM_ACTION_COUNT);
+        // Only one way to use the item: the weapon button says it all.
+        bool modes = modeCount >= 2;
+        // Its list is of the modes it was opened with: another weapon
+        // in hand closes it.
+        if (muiIsActionListOpen("hud.modes") && (!modes || !std::equal(gModesListed.begin(), gModesListed.end(), actions, actions + modeCount))) {
+            muiCloseActionList();
+        }
+
+        // The modes' events are indexes into these.
+        gModeChips.clear();
+        for (int index = 0; index < modeCount; index++) {
+            gModeChips.push_back({ actions[index], { 0, 0, 0, 0 } });
+        }
+
+        bool quickSlots = muiQuickUseEnabled();
+        if (!quickSlots) {
+            gQuickSlotsOpen = false;
+        }
+
+        std::vector<HudElementId> row = { HudElementId::SwapHands, HudElementId::Weapon };
+        if (modes) {
+            row.push_back(HudElementId::Modes);
+        }
+        if (quickSlots) {
+            row.push_back(HudElementId::QuickSlots);
+        }
+        row.insert(row.end(), { HudElementId::Inventory, HudElementId::Character, HudElementId::Pipboy, HudElementId::More });
+
+        MuiFullMapLayout layout = muiFullMapLayout(ui.safeRect(), ui.dp(1.0f), static_cast<int>(row.size()), 1, 4, gQuickSlotsOpen ? muiQuickUseHeight(ui) : 0.0f, gCombatButtonsVisible);
+
+        MuiRect more;
+        for (size_t index = 0; index < row.size(); index++) {
+            HudElementId id = row[index];
+            const MuiRect& rect = layout.buttons[index];
+            gElementRects[static_cast<int>(id)] = rect;
+            switch (id) {
+            case HudElementId::Weapon:
+                muiPushClip(rect);
+                buildWeapon(ui, rect);
+                muiPopClip();
+                break;
+            case HudElementId::Modes:
+                buildModesButton(ui, rect, actions, modeCount);
+                break;
+            case HudElementId::More:
+                more = rect;
+                buildButton(ui, id, rect, false);
+                break;
+            default:
+                buildButton(ui, id, rect, false);
+                break;
+            }
+        }
+
+        // What opens next to a button that is in the More list here (the
+        // skills) opens next to More.
+        for (HudElementId id : { HudElementId::Skills, HudElementId::Sneak, HudElementId::Highlight, HudElementId::PartyOrders, HudElementId::Log, HudElementId::Touchpad, HudElementId::QuickSave, HudElementId::QuickLoad, HudElementId::Menu }) {
+            gElementRects[static_cast<int>(id)] = more;
+        }
+
+        // Combat without the combat panel: its buttons in a column right of
+        // the map.
+        if (layout.combat.w > 0.0f) {
+            std::vector<HudElementId> column;
+            if (settings.enhancements.tactical_view) {
+                column.push_back(HudElementId::TacticalView);
+            }
+            column.insert(column.end(), { HudElementId::EndTurn, HudElementId::EndCombat });
+            float height = ui.dp(48.0f);
+            float gap = ui.dp(6.0f);
+            float y = layout.combat.centerY() - (column.size() * (height + gap) - gap) / 2.0f;
+            for (HudElementId id : column) {
+                MuiRect rect = { layout.combat.x, y, layout.combat.w, height };
+                gElementRects[static_cast<int>(id)] = rect;
+                buildButton(ui, id, rect, false);
+                y += height + gap;
+            }
+        }
+
+        runPendingElement(more);
+
+        if (layout.quick.w > 0.0f) {
+            muiQuickUseBuild(ui, layout.quick);
+        }
+
+        // The log and its notifications: over the map's foot, from the left.
+        float inset = ui.dp(18.0f);
+        float left = layout.map.x + inset;
+        float right = std::min(layout.map.right() - inset, left + screen.w * 0.55f);
+        float bottom = layout.map.bottom() - inset;
+        float top = layout.map.y + ui.dp(64.0f);
+        MuiRect log = { left, top, right - left, bottom - top };
+        if (gLogOpen && !gPartyPanel) {
+            // Scroll can take a drag from a child of hud.log. Capture taps on
+            // the entire foreground panel, including its padding, before the map.
+            ui.touchable("hud.log.surface", log);
+        }
+        buildLiveMap(ui, layout.map);
+        if (gPartyPanel) {
+            muiNotifyHudArea({}, true);
+        } else if (gLogOpen) {
+            buildLog(ui, log);
+            muiNotifyHudArea({}, true);
+        } else {
+            float toastHeight = ui.dp(4.0f * 26.0f);
+            muiNotifyHudArea({ left, bottom - toastHeight, std::min(right - left, screen.w * 0.45f), toastHeight }, false);
+        }
+
+        buildTargetHint(ui);
+        buildTooltip(ui);
     }
 
     void HudScreen::build(MuiContext& ui)
@@ -1664,6 +2323,35 @@ namespace {
         // Only the orders list: the same popup serves skills too.
         if (!partyOrders && muiIsActionListOpen("hud.orders")) {
             muiCloseActionList();
+        }
+
+        // The Full map dashboard and the combat views lay themselves out.
+        // Their lists, and a choice made in one, don't outlive them.
+        int combatView = muiCombatView();
+        if (combatView != gLastCombatView) {
+            gLastCombatView = combatView;
+            gCombatMapMarkers.clear();
+            gCombatMapTap.clear();
+            if (muiIsActionListOpen("hud.targets")) {
+                muiCloseActionList();
+            }
+        }
+        int own = combatPanel ? (combatView != 0 ? 2 : 0) : (fullMapDashboard(ui) ? 1 : 0);
+        if (own != gOwnLayout) {
+            gOwnLayout = own;
+            gPendingElement = -1;
+            gCombatMapFramed = false;
+            if (muiIsActionListOpen("hud.more") || muiIsActionListOpen("hud.modes") || muiIsActionListOpen("hud.targets")) {
+                muiCloseActionList();
+            }
+        }
+        if (own == 1) {
+            buildFullMap(ui);
+            return;
+        }
+        if (own == 2) {
+            buildCombatView(ui);
+            return;
         }
 
         // Map first shares the bottom edge between tools and the weapon
@@ -1993,8 +2681,9 @@ bool touchHudHandleEvent(int eventCode)
         return false;
     }
 
-    if (eventCode >= 10000 && eventCode < 50000) {
-        int tile = eventCode - 10000;
+    if (eventCode >= kEventMapWalkBase && eventCode < kEventMapWalkBase + HEX_GRID_SIZE) {
+        int tile = eventCode - kEventMapWalkBase;
+        devAutotestNoteMapWalk();
         if (interfaceBarEnabled() && (!isInCombat() || _combat_whose_turn() == gDude) && gDude != nullptr && tile != gDude->tile && playerCanMoveToExactTile(tile)) {
             if (playerMoveTo(tile, false) == 0) mapHintsSetDestination(tile);
         }

@@ -258,6 +258,41 @@ namespace {
         pen.poly({ { -0.12f, -0.18f }, { 0.2f, 0.12f }, { 0.04f, 0.12f }, { 0.12f, 0.28f }, { 0.02f, 0.3f }, { -0.06f, 0.14f }, { -0.12f, 0.2f } }, true);
     }
 
+    // Three slots in a row.
+    void drawQuickSlots(const Pen& pen)
+    {
+        for (float x : { -0.34f, 0.0f, 0.34f }) {
+            pen.poly({ { x - 0.13f, -0.16f }, { x + 0.13f, -0.16f }, { x + 0.13f, 0.16f }, { x - 0.13f, 0.16f } }, true);
+        }
+    }
+
+    // Two people, one behind the other's shoulder.
+    void drawParty(const Pen& pen)
+    {
+        pen.circle(-0.14f, -0.2f, 0.15f);
+        pen.arc(-0.14f, 0.44f, 0.34f, 180.0f, 360.0f);
+        pen.line(-0.48f, 0.44f, 0.2f, 0.44f);
+        pen.circle(0.26f, -0.28f, 0.11f);
+        pen.arc(0.22f, 0.34f, 0.26f, 285.0f, 360.0f);
+        pen.line(0.34f, 0.34f, 0.48f, 0.34f);
+    }
+
+    // Three rows, a mark before each.
+    void drawList(const Pen& pen)
+    {
+        for (int line = -1; line <= 1; line++) {
+            pen.circle(-0.36f, line * 0.3f, 0.05f);
+            pen.line(-0.16f, line * 0.3f, 0.42f, line * 0.3f);
+        }
+    }
+
+    // One of several: a chevron up, a chevron down.
+    void drawModes(const Pen& pen)
+    {
+        pen.poly({ { -0.28f, -0.1f }, { 0.0f, -0.38f }, { 0.28f, -0.1f } });
+        pen.poly({ { -0.28f, 0.1f }, { 0.0f, 0.38f }, { 0.28f, 0.1f } });
+    }
+
     // Truce flag.
     void drawEndCombat(const Pen& pen)
     {
@@ -758,6 +793,18 @@ static void drawIconShapes(MuiIcon icon, float x, float y, float size, float thi
         break;
     case MuiIcon::Touchpad:
         drawTouchpad(pen);
+        break;
+    case MuiIcon::QuickSlots:
+        drawQuickSlots(pen);
+        break;
+    case MuiIcon::Modes:
+        drawModes(pen);
+        break;
+    case MuiIcon::Party:
+        drawParty(pen);
+        break;
+    case MuiIcon::List:
+        drawList(pen);
         break;
     case MuiIcon::Holster:
         drawHolster(pen);

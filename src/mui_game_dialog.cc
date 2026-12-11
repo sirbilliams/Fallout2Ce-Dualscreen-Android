@@ -1,6 +1,7 @@
 #include "dev_autotest.h"
 #include "mui.h"
 #include "mui_icons.h"
+#include "mui_layout.h"
 #include "mui_screens.h"
 #include "mui_skin.h"
 
@@ -196,7 +197,7 @@ namespace {
 
         MuiRect content;
         MuiRect iconColumn;
-        muiDialogLayout(ui, &content, &iconColumn);
+        muiDialogLayout(ui, &content, &iconColumn, 2 + gameDialogSpeakerCanBarter() + gameDialogSpeakerIsPartyMember());
         float gap = ui.dp(10.0f);
 
         MuiRect left = { content.x, content.y, (iconColumn.right() - content.x) * 0.46f, content.h };
@@ -392,7 +393,7 @@ namespace {
             std::u32string number = muiDecodeUtf8((std::to_string(index + 1) + (settings.touch.colour_blind_safe && reaction != -1 ? (reaction == 0 ? "+" : reaction == 2 ? "!"
                                                                                                                                                                           : "=")
                                                                                                                                    : ""))
-                                                      .c_str());
+                    .c_str());
             muiDrawTextAligned(number, badgeRect, muiFitTextSize(number, badge - ui.dp(6.0f), ui.dp(17.0f), ui.dp(10.0f)), dimmed(tint, mirror), MuiAlign::Center, MuiAlign::Center);
 
             float textX = badgeRect.right() + padding;
@@ -433,7 +434,7 @@ namespace {
 
         MuiRect content;
         MuiRect tabs;
-        muiDialogLayout(ui, &content, &tabs);
+        muiDialogLayout(ui, &content, &tabs, 2 + gameDialogSpeakerCanBarter() + gameDialogSpeakerIsPartyMember());
         float gap = ui.dp(8.0f);
 
         const char* reply = gameDialogGetReplyText();
@@ -1014,25 +1015,43 @@ namespace {
 
 } // namespace
 
-void muiDialogLayout(MuiContext& ui, MuiRect* content, MuiRect* tabs)
+void muiDialogLayout(MuiContext& ui, MuiRect* content, MuiRect* tabs, int buttonCount)
 {
     MuiRect safe = ui.safeRect().inset(ui.dp(10.0f));
-    if (ui.surface == MuiSurface::Bottom && settings.touch.screen_nav == 2) {
-        *tabs = { safe.x, safe.y, safe.w, ui.dp(44.0f) };
-        *content = { safe.x, tabs->bottom() + ui.dp(10.0f), safe.w, safe.h - tabs->h - ui.dp(10.0f) };
-        return;
+    muiNavLayout(safe, ui.dp(1.0f), muiNavPlacementFor(settings.touch.screen_nav, ui.surface == MuiSurface::Bottom), content, tabs, buttonCount);
+}
+
+// The rectangles of [count] tab buttons in [column], which a screen got
+// from `muiDialogLayout` or made itself (then the bar's row doesn't fit it
+// and the buttons are the rail's squares).
+static std::vector<MuiRect> tabButtonRects(MuiContext& ui, const MuiRect& column, int count)
+{
+    MuiNavPlacement placement = muiNavPlacementFor(settings.touch.screen_nav, ui.surface == MuiSurface::Bottom);
+    if (placement == MuiNavPlacement::BottomBar && column.w != ui.safeRect().inset(ui.dp(10.0f)).w) {
+        placement = MuiNavPlacement::Rail;
     }
-    float width = ui.dp(ui.surface == MuiSurface::Bottom && settings.touch.screen_nav == 1 ? 40.0f : 52.0f);
-    *tabs = { safe.right() - width, safe.y, width, safe.h };
-    *content = { safe.x, safe.y, tabs->x - ui.dp(10.0f) - safe.x, safe.h };
+    return muiNavButtons(column, ui.dp(1.0f), placement, count);
+}
+
+std::u32string muiShortenText(const std::u32string& text, float width, float size)
+{
+    if (muiTextWidth(text, size) <= width) {
+        return text;
+    }
+
+    std::u32string shortened = text;
+    while (!shortened.empty()) {
+        shortened.pop_back();
+        std::u32string candidate = shortened + U"...";
+        if (muiTextWidth(candidate, size) <= width) {
+            return candidate;
+        }
+    }
+    return shortened;
 }
 
 int muiDialogTabs(MuiContext& ui, const MuiRect& column, MuiDialogTab active, bool barterAvailable, bool partyAvailable)
 {
-    bool horizontal = column.w > column.h;
-    float size = horizontal ? column.h : column.w;
-    float gap = ui.dp(8.0f);
-    MuiRect rect = { column.x, column.y, size, size };
     int result = -1;
 
     struct Tab {
@@ -1048,18 +1067,23 @@ int muiDialogTabs(MuiContext& ui, const MuiRect& column, MuiDialogTab active, bo
         { MuiDialogTab::Party, "dialog.tab.party", MuiIcon::PartyOrders },
     };
 
+    auto shown = [&](const Tab& tab) {
+        return !((tab.tab == MuiDialogTab::Barter && !barterAvailable) || (tab.tab == MuiDialogTab::Party && !partyAvailable));
+    };
+    int count = 0;
     for (const Tab& tab : tabs) {
-        if ((tab.tab == MuiDialogTab::Barter && !barterAvailable) || (tab.tab == MuiDialogTab::Party && !partyAvailable)) {
+        count += shown(tab) ? 1 : 0;
+    }
+    std::vector<MuiRect> rects = tabButtonRects(ui, column, count);
+    int index = 0;
+
+    for (const Tab& tab : tabs) {
+        if (!shown(tab)) {
             continue;
         }
 
-        if (muiTabButton(ui, tab.id, rect, tab.icon, tab.tab == active)) {
+        if (muiTabButton(ui, tab.id, rects[index++], tab.icon, tab.tab == active)) {
             result = static_cast<int>(tab.tab);
-        }
-        if (horizontal) {
-            rect.x += size + gap;
-        } else {
-            rect.y += size + gap;
         }
     }
 
@@ -1122,16 +1146,16 @@ MuiGameScreenTab muiGameScreenTabs(MuiContext& ui, const MuiRect& column, const 
         { MuiGameScreenTab::Map, "map", MuiIcon::Map },
     };
 
-    bool horizontal = column.w > column.h;
-    float size = horizontal ? column.h : column.w;
-    float gap = ui.dp(8.0f);
-    MuiRect rect = { column.x, column.y, size, size };
+    std::vector<MuiRect> rects = tabButtonRects(ui, column, screens ? static_cast<int>(sizeof(tabs) / sizeof(tabs[0])) : 1);
+    int index = 0;
     MuiGameScreenTab result = MuiGameScreenTab::None;
 
     for (const Tab& tab : tabs) {
         if (tab.tab != MuiGameScreenTab::Back && !screens) {
             break;
         }
+
+        const MuiRect& rect = rects[index++];
 
         // Game screens play the game's sound when they open.
         if (muiTabButton(ui, idPrefix + "." + tab.id, rect, tab.icon, tab.tab == active, tab.tab == MuiGameScreenTab::Back)) {
@@ -1152,11 +1176,6 @@ MuiGameScreenTab muiGameScreenTabs(MuiContext& ui, const MuiRect& column, const 
             }
         } else if (tab.tab == MuiGameScreenTab::Pipboy && tab.tab != active && pipboyUnavailableReason() != PipboyUnavailable::None) {
             muiDrawUnavailableOverlay(ui, rect, muiTheme().radius);
-        }
-        if (horizontal) {
-            rect.x += size + gap;
-        } else {
-            rect.y += size + gap;
         }
     }
 
@@ -1252,7 +1271,7 @@ bool muiTabButton(MuiContext& ui, const std::string& id, const MuiRect& rect, Mu
     MuiColor iconColor = active && !pressed ? theme.buttonPrimaryText : theme.accent;
     muiFillRoundRect(rect, ui.dp(theme.radius), fill);
     muiStrokeRoundRect(rect, ui.dp(theme.radius), ui.dp(theme.borderWidth), pressed || active ? theme.accent : theme.buttonBorder);
-    muiDrawIcon(icon, rect.centerX(), rect.centerY(), rect.w * 0.46f, ui.dp(2.2f), iconColor);
+    muiDrawIcon(icon, rect.centerX(), rect.centerY(), std::min(rect.w, rect.h) * 0.46f, ui.dp(2.2f), iconColor);
 
     if (tapped && !active) {
         if (sound) {
